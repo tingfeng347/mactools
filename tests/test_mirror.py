@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,6 +34,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             payload = PAYLOAD
         self.send_response(200)
+        if self.path in ('/drip', '/stall', '/exact-then-stall', '/short'):
+            self.send_header('Content-Length', '12')
+            self.end_headers()
+            try:
+                if self.path == '/drip':
+                    for _ in range(12):
+                        self.wfile.write(b'x')
+                        self.wfile.flush()
+                        time.sleep(0.06)
+                elif self.path == '/short':
+                    self.wfile.write(b'x')
+                else:
+                    if self.path == '/exact-then-stall':
+                        time.sleep(0.16)
+                        self.wfile.write(b'x' * 11)
+                        self.wfile.flush()
+                    time.sleep(1)
+            except OSError:
+                pass  # Client closed the connection at its deadline.
+            return
         self.send_header('Content-Length', str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -67,6 +88,22 @@ class MirrorTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_download_deadline_covers_slow_chunks_stalls_and_last_byte_check(self):
+        for route, limit in (('/drip', 12), ('/stall', 12), ('/exact-then-stall', 11)):
+            with self.subTest(route=route):
+                started = time.monotonic()
+                with self.assertRaisesRegex(TimeoutError, 'timed out'):
+                    mirror.fetch(self.url + route, timeout=0.24, limit=limit)
+                self.assertLess(time.monotonic() - started, 0.37)
+
+    def test_download_limit_allows_exact_size_rejects_truncation_and_allows_probes(self):
+        self.assertEqual(mirror.fetch(self.url, timeout=1, limit=len(PAYLOAD)), PAYLOAD)
+        with self.assertRaisesRegex(ValueError, 'size limit'):
+            mirror.fetch(self.url, limit=len(PAYLOAD) - 1)
+        self.assertEqual(mirror.fetch(self.url, limit=1024, partial=True), PAYLOAD[:1024])
+        with self.assertRaisesRegex(OSError, 'incomplete'):
+            mirror.fetch(self.url + '/short', limit=12)
 
     def test_real_local_download_hash_speed_and_rejection(self):
         with patch.object(mirror, 'reference', return_value=self.sample):
@@ -220,6 +257,39 @@ class MirrorTests(unittest.TestCase):
         with patch.object(mirror, 'benchmark', return_value=results), patch.object(mirror, 'apply', side_effect=AssertionError('test must not apply')), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(mirror.main(['--json']), 0)
             self.assertEqual(mirror.main(['test']), 0)
+
+    def test_auto_falls_back_in_speed_order_without_accepting_failed_bottles(self):
+        results = [dict(name=str(speed), url=self.url + '/' + str(speed), ok=speed != 500,
+                        bytes_per_second=speed, sha256=self.sample['sha256'])
+                   for speed in (500, 400, 300, 200, 100)]
+        good = json.dumps({'name': 'hello', 'bottle': {'stable': {'files': {
+            'arm64': {'sha256': self.sample['sha256']}}}}}).encode()
+        bad = good.replace(self.sample['sha256'].encode(), b'0' * 64)
+        with patch.object(mirror, 'benchmark', return_value=results), \
+             patch.object(mirror, 'fetch', side_effect=[TimeoutError('timeout'), bad, good]) as fetch, \
+             patch.object(mirror, 'apply', return_value={'action': 'preview'}) as apply, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(mirror.main(['auto', '--dry-run', '--json', '--timeout', '1']), 0)
+        self.assertEqual([c.args[0] for c in fetch.call_args_list],
+                         [f'{self.url}/{speed}/api/formula/hello.json' for speed in (400, 300, 200)])
+        self.assertTrue(all(0 < c.kwargs['timeout'] <= 1 for c in fetch.call_args_list))
+        self.assertEqual(apply.call_args.args[1], self.url + '/200')
+        report = json.loads(output.getvalue())['results']
+        self.assertIn('api_error', report[1])
+        self.assertIn('api_error', report[2])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_auto_all_apis_failing_leaves_configuration_untouched(self):
+        results = [dict(name=name, url=self.url + '/' + name, ok=True,
+                        sha256=self.sample['sha256']) for name in ('first', 'second')]
+        with patch.object(mirror, 'benchmark', return_value=results), \
+             patch.object(mirror, 'fetch', side_effect=[b'bad-json', OSError('unavailable')]), \
+             patch.object(mirror, 'apply') as apply:
+            with self.assertRaisesRegex(ValueError, 'API validation failed.*first.*second'):
+                mirror.main(['auto', '--yes', '--config-dir', self.args.config_dir,
+                             '--state-dir', self.args.state_dir])
+            apply.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_auto_rejects_bad_api_before_writing(self):
         results = [{'url': self.url + '/good', 'name': 'local', 'ok': True, 'bytes': len(PAYLOAD), 'bytes_per_second': 100, 'sha256': mirror.digest(PAYLOAD)}]
