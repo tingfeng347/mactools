@@ -75,7 +75,7 @@ cd mactools && bash install.sh
 bash uninstall.sh
 ```
 
-To check the installation method, run `command -v ma`: if it points to `~/.local/bin/ma`, uninstall with the script; otherwise use `brew uninstall mactools`.
+Keep `.mactools-install.json` in the install directory. Check conflicts with `bash install.sh --dry-run` before upgrading. Back up unmanaged or modified files before using `--replace-existing`.
 
 ## Commands
 

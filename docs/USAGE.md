@@ -77,6 +77,8 @@ bash install.sh --dry-run
 
 安装脚本的独立下载模式按 GitHub Raw、jsDelivr 顺序尝试，完整下载并检查后再部署。下载地址可以用 `MACTOOLS_DOWNLOAD_BASES` 指定（空格分隔）。
 
+请保留安装目录下的 `.mactools-install.json`。升级前先运行 `bash install.sh --dry-run` 查看冲突，核对并备份未托管或已修改的文件后再按需使用 `--replace-existing`。管道安装始终下载安装文件。旧版没有清单时，同名文件也会触发冲突。安装和卸载期间会锁定目标目录。卸载核对文件身份和内容摘要，保留修改过或被替换的文件，缺少清单时保留所有入口。
+
 ### 脚本卸载
 
 ```bash
@@ -191,7 +193,9 @@ macu --refresh-index        # 先确认并执行 brew update，再查看更新
 | `Ctrl+/` | 显示 / 收起软件详情 |
 | `Esc` | 退出并终止后台列表查询 |
 
-`macr` 的本机应用使用黄色 `app` 标识并排在列表前面，名称保持白色；Homebrew 的 `cask` / `formula` 仍使用蓝色或紫色。已由 cask 安装且 artifact 的绝对目标路径与应用完全一致时只显示一次，并保留 `app` 行以使用残留清理；没有对应应用本体的 cask 仍单独显示。合并后的 `app` 行会在名称后用灰色显示所属 cask token，输入 `cc-switch` 这类 cask 名称仍可直接命中。应用卸载复用 Mole 源码，确认前列出应用本体及残留，并询问是否同时清理残留（默认保留）；`--clean-leftovers` 直接清理，`--keep-leftovers` 明确保留。个人偏好与支持数据默认保留，`--app-data` 才会将这些数据纳入清理范围。本机文件移到废纸篓，Homebrew 管理的应用由 `brew uninstall --cask` 卸载；同时选择应用与对应 cask 时只执行一次。应用是否为 App Store 安装按 bundle 内的 `Contents/_MASReceipt/receipt` 判断：`maci` 安装 cask 前会核对，若同一应用已由 App Store 安装，则跳过该 cask 并说明原因，不再装出第二份。App Store 安装或归 root 所有的应用在预览后会单独提示需要管理员授权，执行时请求 sudo 密码；当前不是交互终端时提示改用 `sudo` 运行，或在启动台 / Finder 中删除。需要管理员权限或退出运行中的应用时，会在预览中说明，确认后才执行。`--formula` / `--cask` 单独使用时只选择对应 Homebrew 类型，`--apps` 只列本机应用，也可与这两个选项组合。
+`macr` 优先显示本机应用。仅当应用包的绝对路径能唯一确认所属 cask 时才合并。实时清单加载后，可按应用名、短 token 或带 tap 的完整名称搜索。`--apps` 可与 `--formula` 或 `--cask` 组合。安装前，`maci` 会跳过已确认的 App Store 重复项，查重失败时给出警告。
+
+本机应用移到废纸篓，预览根据父目录写入权限判断是否需要授权。App Store 收据或 root 所有权本身不会触发提权。Homebrew 管理的应用由所属 Homebrew 卸载一次。预览会说明需要的权限及运行中的应用，确认后才执行。`--app-data` 将个人偏好和支持数据纳入预览。用 `--app-data --yes` 实际执行时还必须显式指定 `--clean-leftovers`。要保留残留，可单用 `--keep-leftovers`。
 
 `maci`、`macu`、`macr` 优先显示最近 24 小时内的列表快照，后台重新查询并动态替换列表；首次使用仍需加载数据。安装、卸载或更新执行后只就地更新本次涉及的行：卸载项从快照中移除，安装/升级项写入实际版本，其余缓存原样复用，因此下次打开仍然很快；只有快照损坏、过期或无法安全更新时才回退为重新读取实时状态。刷新期间可以继续搜索和多选，新版 fzf 会保留已选软件。提前按 Enter 时会等待后台核对完成，已卸载或不再需要更新的软件会跳过；缓存不会直接决定包变更。单独筛选 `--formula` / `--cask` 时也可复用完整列表缓存，实时查询只读取所需类型。切换详情会停止旧的预览查询，避免后台查询积压。名称目录缓存一小时，`Ctrl+R` 会强制刷新目录。缓存默认在 `~/Library/Caches/mactools`，遵循 `XDG_CACHE_HOME`。`--list` 始终读取实时状态，`--list` 与 `--dry-run` 不写工具缓存，也不执行包变更。
 
@@ -242,7 +246,8 @@ macc project-artifacts --dry-run # 闲置项目依赖与构建产物
 | `rust-cache` / `jvm-cache` / `frontend-cache` / `ruby-cache` | Rust、Gradle、前端构建及 Ruby / Perl 缓存 |
 | `cloud-cli-cache` / `build-tools-cache` / `language-cache` | 云 CLI、构建、CI、Shell 及其他语言工具缓存 |
 | `ai-cache` / `editor-cache` | AI 工具旧版本和缓存、编辑器缓存与日志 |
-| `xcode-extra` | Xcode 文档缓存和可清理的测试设备 |
+| `orphan-browsers` | 单独处理孤立的 Playwright 浏览器进程。`ai-cache` 不发送进程信号。 |
+| `xcode-extra` | 仅处理符合条件的 XCTest 测试设备，跳过系统文档缓存。 |
 | `project-cache` | 项目可再生缓存，检查 Git 跟踪文件和嵌套仓库 |
 | `project-artifacts` | 至少闲置 7 天、通过活动与内容检查的项目依赖和构建目录 |
 | `installers` | 用户目录中的 DMG、PKG、ISO、XIP 等安装包；ZIP 仅识别含安装内容的压缩包 |
@@ -255,6 +260,8 @@ macc project-artifacts --dry-run # 闲置项目依赖与构建产物
 | `mobile-cache` / `toolbox-cache` / `nix-garbage` | 无效模拟器与设备支持、Toolbox 旧版本、Nix 无引用存储 |
 | `local-snapshots` / `system-updates` / `large-files` | 检查快照、更新暂存及大文件，不自动删除 |
 | `periodic-maintenance` / `disk-verify` | 系统定期维护、磁盘文件系统检查；磁盘检查需 `MOLE_ENABLE_DISK_VERIFY=1` |
+
+无人值守时请使用一个完整类别 ID，例如 `macc pip-cache --yes`。未明确选择时，空参数或模糊查询不能授权批量清理。缓存目录被替换后需要重新预览。执行失败会返回非零状态。
 
 Homebrew 使用自己的 `--dry-run` 展示预览；开发缓存只查询目录并限时统计大小，不在预览时调用清理命令。显示的是当前缓存总量，并非预计回收量。缺失的可选工具显示 `SKIP`。再次安装或构建时可能重新生成缓存；清理 Xcode 前请停止构建。
 
@@ -285,13 +292,13 @@ maco sqlite-vacuum --dry-run      # 预览数据库整理，保留运行中应�
 | `cache-refresh` / `saved-state-cleanup` | 刷新 QuickLook、图标缓存；清理超过 30 天的应用保存状态 |
 | `fix-broken-configs` / `shared-file-list-repair` | 检查并修复损坏偏好与可修复的 Finder 共享列表，保留最近文件数据 |
 | `network-optimization` / `network-stack-optimize` | DNS、路由与 ARP 刷新；网络可能短暂重连，保留 VPN 检查 |
-| `sqlite-vacuum` | 整理 Mail、Safari、Messages 等数据库；应用运行中跳过 |
+| `sqlite-vacuum` | 整理已退出应用的可用数据库，跳过受保护的 Mail 索引 |
 | `prevent-network-dsstore` / `legacy-overrides-audit` | 调整网络与外接卷的 Finder 偏好；检查旧优化工具遗留的隐藏设置 |
 | `disk-permissions-repair` | 按上游检测修复用户目录权限 |
 | `spotlight-index-optimize` / `spotlight-orphan-rules-cleanup` | 按需重建 Spotlight 索引、移除失效的应用搜索规则 |
 | `periodic-maintenance` / `disk-verify` | 系统支持时执行定期维护；显式启用后校验文件系统，不修复磁盘 |
 | `login-items-audit` / `launch-agents-cleanup` | 检查失效登录项与 LaunchAgents，保留上游仅报告行为 |
-| `quarantine-cleanup` / `notification-cleanup` / `coreduet-cleanup` | 按上游规则整理下载跟踪、旧通知及使用记录；预览会说明涉及的数据 |
+| `quarantine-cleanup` / `notification-cleanup` / `coreduet-cleanup` | 跳过受保护的下载记录，按规则清理旧通知及使用记录。 |
 
 部分任务会修改持久偏好、历史记录或刷新服务，具体影响会在详情和确认前展示。磁盘检查需要 `MOLE_ENABLE_DISK_VERIFY=1`。详细诊断保留 Mole 原文；保护规则与源码说明见 [Mole 接入说明](MOLE.md)。
 
@@ -315,7 +322,7 @@ macm test --mirror official --mirror tuna --timeout 5 --limit 4
 macm test --mirror https://your-mirror.example/homebrew-bottles
 ```
 
-自定义地址需提供标准 Homebrew bottle 路径；自动切换还需在其 `/api` 下提供 Homebrew API。
+自定义地址需提供标准 Homebrew bottle 路径；自动切换还需在其 `/api` 下提供 Homebrew API。自动切换按速度顺序核验通过校验的候选镜像。多个候选共用一段 API 验证时间，全部失败时保留原配置。
 
 镜像切换按当前 shell 写入专属片段：bash/zsh 使用 `~/.config/mactools/mirrors.sh`，fish 使用 `~/.config/mactools/mirrors.fish`，不自动编辑 shell 配置文件。命令完成后会显示需要在当前终端执行的 `source` 语句：
 
@@ -364,11 +371,13 @@ Homebrew 安装会根据目标文件识别真实的 Formula/Cask 名称及安装
 
 AI 状态、版本和联网诊断最多并行检查 4 个工具，结果仍按请求顺序显示；下载地址诊断只读取前 1 KiB。`status` 和 `doctor --offline` 不联网查询，安装、更新和卸载仍逐项执行。
 
+卸载前请核对副本完整路径。同一原生文件的受管入口一同列出。共享运行目录里的其他版本和未知文件会保留。入口、实际文件或所属管理器发生变化时，需要重新预览。
+
 ## Shell 补全
 
 ```bash
 # Bash
-source <(ma completion bash)
+eval "$(ma completion bash)"
 
 # Zsh
 autoload -Uz compinit && compinit
@@ -378,7 +387,7 @@ source <(ma completion zsh)
 ma completion fish | source
 ```
 
-补全覆盖 `ma` 和八个缩写入口，不在补全期间联网查询。
+补全覆盖 `ma` 和九个缩写入口，不在补全期间联网查询。
 
 ## 开发与验证
 

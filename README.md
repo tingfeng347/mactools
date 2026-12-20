@@ -75,7 +75,7 @@ cd mactools && bash install.sh
 bash uninstall.sh
 ```
 
-不确定安装方式时运行 `command -v ma`：路径为 `~/.local/bin/ma` 时使用脚本卸载，否则使用 `brew uninstall mactools`。
+请保留安装目录下的 `.mactools-install.json`。升级前先运行 `bash install.sh --dry-run` 查看冲突，核对并备份未托管或已修改的文件后再按需使用 `--replace-existing`。
 
 ## 命令
 
