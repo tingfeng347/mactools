@@ -8,6 +8,7 @@ import sys
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -52,6 +53,9 @@ elif args[0] == "info":
 '''
 FZF = r'''
 import json, os, sys
+if sys.argv[1:] == ['--help']:
+    print('--id-nth')
+    sys.exit(0)
 with open(os.environ["FZF_LOG"], "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\n")
 rows = sys.stdin.read().splitlines()
@@ -95,6 +99,9 @@ class PackageTests(unittest.TestCase):
         self.native_patch = patch.object(packages, "native_rows", return_value=[])
         self.native_patch.start()
         self.addCleanup(self.native_patch.stop)
+        self.apps_patch = patch('mactools_apps.installed_apps', return_value=[])
+        self.apps_patch.start()
+        self.addCleanup(self.apps_patch.stop)
 
     def test_native_apps_are_first_yellow_with_white_names(self):
         app = packages.Row('app', 'app-' + 'a' * 64, '1.2', display_name='My Editor')
@@ -125,7 +132,7 @@ class PackageTests(unittest.TestCase):
     def test_native_selection_searches_name_and_keeps_header(self):
         self.invoke('remove', '--dry-run')
         args = json.loads((self.root / 'fzf.log').read_text().splitlines()[0])
-        self.assertIn('--nth=2', args)
+        self.assertIn('--nth=2,4', args)
         self.assertIn('--no-sort', args)
         header = next(arg for arg in args if arg.startswith('--header='))
         self.assertNotIn('Ctrl+A', header)
@@ -161,6 +168,9 @@ class PackageTests(unittest.TestCase):
             packages.parser().parse_args(['remove', '--clean-leftovers', '--keep-leftovers'])
         with self.assertRaises(ValueError):
             self.invoke('remove', '--app-data', '--keep-leftovers')
+        with self.assertRaisesRegex(ValueError, '--clean-leftovers'):
+            self.invoke('remove', '--app-data', '--yes')
+        self.assertEqual(self.mutations(), [])
 
     def test_interactive_native_uninstall_asks_about_leftovers(self):
         app = packages.Row('app', 'app-' + 'f' * 64, '1', display_name='Editor')
@@ -186,7 +196,7 @@ class PackageTests(unittest.TestCase):
             (['remove', '--yes'], False),
             (['remove', '--clean-leftovers', '--yes'], True),
             (['remove', '--keep-leftovers', '--yes'], False),
-            (['remove', '--app-data', '--yes'], True),
+            (['remove', '--app-data', '--clean-leftovers', '--yes'], True),
         ):
             with self.subTest(args=args):
                 with patch('mactools_apps.resolve_apps', return_value=['resolved']), \
@@ -203,19 +213,85 @@ class PackageTests(unittest.TestCase):
     def test_successful_mutations_patch_selector_snapshots(self):
         cases = (
             ('install', packages.Row('formula', 'git', '1'), '3.0'),
-            ('update', packages.Row('formula', 'git', '1', '2.2'), '2.2'),
+            ('update', packages.Row('formula', 'git', '1', '2.2'), None),
         )
         for action, row, current in cases:
             with self.subTest(action=action):
                 snapshot = self.write_snapshot(action, [row])
                 self.assertEqual(self.invoke(action, '--yes')[0], 0)
                 payload = json.loads(snapshot.read_text())
-                git = next(line for line in payload['rows'] if line.startswith('formula\tgit\t'))
-                self.assertEqual(packages.Row.parse(git).current, current)
+                git = [packages.Row.parse(line).current for line in payload['rows']
+                       if line.startswith('formula\tgit\t')]
+                self.assertEqual(git, [current] if current else [])
         snapshot = self.write_snapshot('remove', [packages.Row('formula', 'git', '1')])
         self.assertEqual(self.invoke('remove', '--yes')[0], 0)
         payload = json.loads(snapshot.read_text())
         self.assertFalse(any(line.startswith('formula\tgit\t') for line in payload['rows']))
+
+    def test_upgrade_patches_actual_versions_without_rewriting_other_rows_or_timestamps(self):
+        queries = packages.Queries(str(self.brew), 2)
+        other = packages.Row('formula', 'another', '1', '5')
+        for target in ('3.0', '2', '4.0'):
+            with self.subTest(target=target):
+                selected = packages.Row('formula', 'git', '1', target)
+                snapshots = {action: self.write_snapshot(action, [selected, other])
+                             for action in ('install', 'remove', 'update')}
+                stamps = {a: json.loads(p.read_text())['time'] for a, p in snapshots.items()}
+                packages.patch_selector_cache(queries, 'update', [selected])
+                for action, path in snapshots.items():
+                    data = json.loads(path.read_text())
+                    self.assertEqual(data['time'], stamps[action])
+                    git = [packages.Row('formula', 'git', '3.0', target).line()]
+                    if action == 'update' and target != '4.0':
+                        git = []
+                    self.assertEqual(data['rows'], git + [other.line()])
+        self.assertEqual([r['args'] for r in self.calls()],
+                         [['list', '--versions', '--formula', 'git']] * 3)
+
+    def test_upgrade_unverified_version_drops_only_affected_snapshots(self):
+        selected = packages.Row('formula', 'git', '1', '2')
+        other = packages.Row('cask', 'firefox', '123')
+        affected = self.write_snapshot('update', [selected])
+        unrelated = self.write_snapshot('remove', [other])
+        before = unrelated.read_bytes()
+        queries = packages.Queries(str(self.brew), 2)
+        with patch.object(queries, 'capture', return_value=''):
+            packages.patch_selector_cache(queries, 'update', [selected])
+        self.assertFalse(affected.exists())
+        self.assertEqual(unrelated.read_bytes(), before)
+
+    def test_install_and_update_never_guess_versions_across_taps(self):
+        queries = packages.Queries(str(self.brew), 2)
+        first = packages.Row('cask', 'one/tap/sample', '1', '2')
+        second = packages.Row('cask', 'two/tap/sample', '4', '5')
+        for response in ('one/tap/sample 2\ntwo/tap/sample 5\n',
+                         'sample 2\nsample 5\n', 'sample 2\n', 'other/tap/sample 5\n'):
+            with self.subTest(response=response):
+                existing = self.write_snapshot('install', [first, second])
+                add = self.write_snapshot('remove', [])
+                with patch.object(queries, 'capture', return_value=response) as capture:
+                    packages.patch_selector_cache(queries, 'install', [first, second])
+                capture.assert_called_once()
+                for path in (existing, add):
+                    if response.startswith('one'):
+                        rows = [packages.Row.parse(line) for line in json.loads(path.read_text())['rows']]
+                        self.assertEqual({r.name: r.current for r in rows}, {first.name: '2', second.name: '5'})
+                    else:
+                        self.assertFalse(path.exists())
+
+    def test_partial_lookup_preserves_other_sources_and_unambiguous_short_tokens(self):
+        queries = packages.Queries(str(self.brew), 2)
+        cask = packages.Row('cask', 'one/tap/sample', '1', '2')
+        formula = packages.Row('formula', 'git', '3', '4')
+        install = self.write_snapshot('install', [formula], sources=['formula'])
+        remove = self.write_snapshot('remove', [], sources=['cask'])
+        update = self.write_snapshot('update', [cask], sources=['cask'])
+        with patch.object(queries, 'capture', side_effect=[packages.BrewError('unavailable'), 'sample 2\n']) as capture:
+            packages.patch_selector_cache(queries, 'install', [formula, cask])
+        self.assertEqual(capture.call_count, 2)
+        self.assertFalse(install.exists())
+        self.assertEqual(json.loads(remove.read_text())['rows'], [packages.Row('cask', cask.name, '2').line()])
+        self.assertEqual(json.loads(update.read_text())['rows'], [])
 
     def test_uninstall_patch_clears_install_and_update_snapshots(self):
         install_snapshot = self.write_snapshot('install', [packages.Row('formula', 'git', '1')])
@@ -384,6 +460,33 @@ class PackageTests(unittest.TestCase):
         self.assertNotEqual(packages.cask_identity(str(self.brew), 'firefox'),
                             packages.cask_identity(str(self.root / 'other-brew'), 'firefox'))
 
+    def test_interactive_install_checks_store_after_fzf_without_hiding_formula(self):
+        item = dict(token='firefox', artifacts=[dict(app=['Firefox.app'],
+                     target='/Applications/Firefox.app')])
+        self.brew.write_text(self.brew.read_text().replace(r'fzf\ngit\n', r'fzf\nfirefox\ngit\n'))
+        app = Mock(store=True)
+        app.name = 'Firefox'
+        with patch('mactools_apps.installed_apps', return_value=[app]), \
+             patch.dict(os.environ, FZF_SELECT='firefox', BREW_INFO_JSON=json.dumps(
+                        dict(formulae=[], casks=[item]))):
+            code, output = self.invoke('install', '--dry-run')
+        self.assertEqual(code, 0)
+        self.assertNotIn('install --cask firefox', output)
+        self.assertIn('install --formula firefox', output)
+        self.assertIn(['info', '--json=v2', '--cask', 'firefox'], [c['args'] for c in self.calls()])
+        self.assertFalse(self.mutations())
+
+    def test_interactive_store_lookup_cancel_and_unavailable_inventory(self):
+        with patch('mactools_apps.installed_apps', side_effect=ValueError('unavailable')) as scan, \
+             patch.dict(os.environ, FZF_SELECT='firefox'):
+            with patch.dict(os.environ, FZF_STATUS='130'):
+                self.assertEqual(self.invoke('install', '--cask', '--yes')[0], 0)
+            scan.assert_not_called()
+            code, output = self.invoke('install', '--cask', '--dry-run')
+            self.assertEqual(code, 0)
+            self.assertIn('install --cask firefox', output)
+        self.assertFalse(self.mutations())
+
     def test_native_app_hides_only_its_exact_cask_row(self):
         app = packages.Row('app', 'app-' + 'c' * 64, '4.0.10', display_name='CC Switch',
                            app_path='/Applications/CC Switch.app')
@@ -397,6 +500,7 @@ class PackageTests(unittest.TestCase):
              patch.object(queries, 'capture', return_value=json.dumps({'formulae': [], 'casks': [item]})):
             result = list(packages.rows(queries, opts))
         self.assertEqual([row.source for row in result], ['app'])
+        self.assertEqual(result[0].search_alias, 'cc-switch')
         # The hidden cask token is remembered for the next listing, so the
         # merged app row stays searchable without another brew inventory.
         self.assertEqual(packages.app_alias_map(),
@@ -433,17 +537,49 @@ class PackageTests(unittest.TestCase):
             result = list(packages.rows(queries, opts))
         self.assertEqual([row.source for row in result], ['app', 'cask', 'cask'])
 
-    def test_legacy_cached_duplicate_keeps_native_app_until_live_refresh(self):
+    def test_legacy_cached_names_without_path_evidence_preserve_every_row(self):
         app = packages.Row('app', 'app-' + 'f' * 64, '4.0.10', display_name='CC Switch')
         cask = packages.Row('cask', 'homebrew/cask/cc-switch', '4.0.10')
-        self.write_snapshot('remove', [cask], apps=[app])
         opts = packages.parser().parse_args(['remove'])
         opts.include_apps, opts.sources = True, ['formula', 'cask']
         queries = packages.Queries(str(self.brew), 15)
-        cached = packages.cached_selector(queries, opts)
-        self.assertEqual(cached, [app])
-        # A legacy snapshot hides the cask without losing its search token.
-        self.assertEqual(cached[0].search_alias, 'cc-switch')
+        for other in (cask, packages.Row('formula', 'cc-switch', '2'),
+                      packages.Row('cask', 'owner/tap/cc-switch', '3')):
+            with self.subTest(source=other.source, name=other.name):
+                self.write_snapshot('remove', [other], apps=[app])
+                cached = packages.cached_selector(queries, opts)
+                self.assertEqual(cached, [app, other])
+                self.assertEqual(cached[0].search_alias, '')
+
+    def test_cold_and_warm_alias_search_uses_live_ownership_even_in_list_mode(self):
+        app = packages.Row('app', 'app-' + 'd' * 64, '4.0', display_name='CC Switch',
+                           app_path='/Applications/CC Switch.app', search_alias='obsolete-owner')
+        item = dict(token='cc-switch', full_token='owner/tap/cc-switch', installed='4.0',
+                    artifacts=[dict(app=['CC Switch.app'], target=app.app_path)])
+        data = json.dumps(dict(formulae=[], casks=[item]))
+        with patch.object(packages, 'native_rows', return_value=[app]), \
+             patch.dict(os.environ, BREW_INFO_JSON=data):
+            for query in ('CC Switch', 'cc-switch', 'owner/tap/cc-switch'):
+                with self.subTest(query=query):
+                    code, output = self.invoke('remove', '--list', '--exact', query)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(output.count('app\tCC Switch'), 1)
+                    self.assertNotIn('cask\t', output)
+            self.assertEqual(self.invoke('remove', '--list', 'obsolete-owner'), (0, ''))
+            self.assertFalse((self.root / 'cache').exists())
+            self.cached_fzf()
+            result = self.root / 'reload.json'
+            with patch.dict(os.environ, SIMULATE_RELOAD='1', RELOAD_RESULT=str(result),
+                            INVENTORY_DELAY='0.25', FIRST_ROW_RESULT=str(self.root / 'first')):
+                for warm in (False, True):
+                    self.assertEqual(self.invoke('remove')[0], 0)
+                    self.assertLess(float((self.root / 'first').read_text()), 0.2)
+                    lines = json.loads(result.read_text())
+                    self.assertEqual(len(lines['fresh']), 1)
+                    self.assertIn('owner/tap/cc-switch', lines['fresh'][0])
+                    if warm:
+                        self.assertIn('owner/tap/cc-switch', lines['cached'][0])
+        self.assertFalse(self.mutations())
 
     def test_selector_alias_roundtrip_and_native_lookup(self):
         app = packages.Row('app', 'app-' + 'a' * 64, '1', display_name='CC Switch',
@@ -471,10 +607,9 @@ class PackageTests(unittest.TestCase):
         self.assertIn('\033[38;5;243m · cc-switch\033[0m', colored)
         self.assertIn('CC Switch · cc-switch', packages.without_color(colored))
         self.assertNotIn('cc-switch', app.line())
-        # A token that cannot fit is hidden rather than clipped: clipping would
-        # display a query that fzf can no longer match.
-        self.assertNotIn('cc-switch',
-                         packages.without_color(app.selector_line('remove', (20, 18))))
+        narrow = packages.without_color(app.selector_line('remove', (20, 18))).split('\t')
+        self.assertEqual(len(narrow[5]), 20)
+        self.assertIn('cc-switch', narrow[7])
 
     def test_malformed_cached_alias_is_ignored(self):
         opts = packages.parser().parse_args(['remove'])
@@ -547,13 +682,13 @@ class PackageTests(unittest.TestCase):
     def test_real_fzf_matches_hidden_cask_alias_on_the_app_row(self):
         app = packages.Row('app', 'app-' + 'a' * 64, '4.0.10',
                            display_name='CC Switch', search_alias='cc-switch')
-        data = app.selector_line('remove') + '\n'
+        data = app.selector_line('remove', (20, 18)) + '\n'
         env = dict(os.environ)
         env.pop('FZF_DEFAULT_OPTS', None)
         env.pop('FZF_DEFAULT_OPTS_FILE', None)
         for query in ('cc-switch', 'ccswitch', 'CC Switch'):
             with self.subTest(query=query):
-                result = subprocess.run([REAL_FZF, '--ansi', '--delimiter=\t', '--nth=2',
+                result = subprocess.run([REAL_FZF, '--ansi', '--delimiter=\t', '--nth=2,4',
                                          '--with-nth=5..', '--no-sort', '--sync',
                                          '--filter=' + query],
                                         input=data, capture_output=True, text=True, env=env)
@@ -691,7 +826,7 @@ for row in rows:
         queries = packages.Queries(str(self.brew), 2)
         for change in ({'time': 0}, {'brew': '/different/brew'}, {'sources': ['formula']},
                        {'rows': ['formula\t--zap\t1\t-']}, {'rows': ['formula\tgit\t-\t-']},
-                       {'rows': None}, {'time': float('nan')}):
+                       {'rows': None}, {'time': float('nan')}, {'time': 10**500}):
             snapshot = self.write_snapshot('remove', [packages.Row('formula', 'git', '1')])
             payload = json.loads(snapshot.read_text())
             payload.update(change)
@@ -743,9 +878,49 @@ for row in rows:
             packages.Queries.stop(process)
         process.poll.assert_called()
 
+    def test_cancel_query_waits_for_concurrent_reaping_on_permission_error(self):
+        process = Mock(pid=12345, _mactools_detached=True)
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        with patch.object(packages.os, 'killpg', side_effect=PermissionError):
+            packages.Queries.stop(process)
+        process.wait.assert_called()
+        self.assertLessEqual(process.wait.call_args.kwargs['timeout'], 0.3)
+
+    def test_concurrent_query_close_signals_each_process_once(self):
+        queries = packages.Queries(str(self.brew), 2)
+        process = Mock()
+        queries.processes.add(process)
+        stopping = threading.Event()
+        release = threading.Event()
+
+        def pause(child):
+            stopping.set()
+            release.wait(timeout=2)
+
+        with patch.object(queries, 'stop', side_effect=pause) as stop:
+            worker = threading.Thread(target=queries.close)
+            worker.start()
+            try:
+                self.assertTrue(stopping.wait(timeout=1))
+                queries.close()
+            finally:
+                release.set()
+                worker.join(timeout=3)
+            stop.assert_called_once_with(process)
+
+    def test_close_stops_other_queries_even_if_one_signal_is_denied(self):
+        queries = packages.Queries(str(self.brew), 2)
+        queries.processes.update([Mock(), Mock(), Mock()])
+        with patch.object(queries, 'stop', side_effect=[PermissionError(), None, None]) as stop:
+            with self.assertRaises(PermissionError):
+                queries.close()
+        self.assertEqual(stop.call_count, 3)
+
     def test_cancel_live_query_preserves_permission_errors(self):
         process = Mock(pid=12345, _mactools_detached=True)
         process.poll.return_value = None
+        process.wait.side_effect = subprocess.TimeoutExpired('query', 0.1)
         with patch.object(packages.os, 'killpg', side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 packages.Queries.stop(process)
@@ -908,6 +1083,32 @@ for row in rows:
             started = time.monotonic()
             self.assertEqual(self.invoke("update", "--list", "--timeout", "0.05")[0], 124)
             self.assertLess(time.monotonic() - started, 2)
+
+    def test_stale_catalog_cannot_hide_new_names_or_authorize_delisted_installations(self):
+        queries = packages.Queries(str(self.brew), 2)
+        packages.catalog(queries, 'formula')
+        path = packages.cache_dir() / 'packages-formula.json'
+        before = path.read_bytes()
+        self.brew.write_text(self.brew.read_text().replace(r'fzf\ngit\n', r'fzf\nnew-product\n'))
+        with patch.dict(os.environ, BREW_INFO_JSON='{"formulae":[]}', FZF_SELECT='git'):
+            self.assertIn('new-product', self.invoke('install', '--formula', '--list', 'new-product')[1])
+            self.assertEqual(self.invoke('install', '--formula', '--list', 'git'), (0, ''))
+            self.assertNotIn('install --formula git', self.invoke('install', '--formula', '--dry-run')[1])
+            self.assertEqual(before, path.read_bytes())
+            self.assertNotIn('install --formula git', self.invoke('install', '--formula', '--yes')[1])
+        self.assertFalse(self.mutations())
+
+    def test_stale_catalog_cannot_be_used_when_live_verification_fails(self):
+        queries = packages.Queries(str(self.brew), 2)
+        packages.catalog(queries, 'formula')
+        path = packages.cache_dir() / 'packages-formula.json'
+        before = path.read_bytes()
+        with patch.dict(os.environ, BREW_INFO_JSON='{"formulae":[]}', FZF_SELECT='git', FAIL_COMMAND='formulae'):
+            for flag in ('--list', '--dry-run', '--yes'):
+                with self.subTest(flag=flag):
+                    self.assertEqual(self.invoke('install', '--formula', flag)[0], 7)
+                    self.assertEqual(before, path.read_bytes())
+        self.assertFalse(self.mutations())
 
     def test_cache_hits_and_explicit_refresh(self):
         queries = packages.Queries(str(self.brew), 2)
@@ -1111,6 +1312,7 @@ for row in rows:
         cache = packages.cache_dir() / "packages-formula.json"
         cache.parent.mkdir(parents=True)
         payloads = [[], None, {}, {"brew": str(self.brew), "names": "fzf", "time": 1}, {"brew": str(self.brew), "names": [], "time": "bad"}, {"brew": str(self.brew), "names": ["../bad"], "time": 1}]
+        payloads.append({"brew": str(self.brew), "names": ["bad"], "time": 10**500})
         for payload in payloads:
             with self.subTest(payload=payload):
                 cache.write_text(json.dumps(payload))
