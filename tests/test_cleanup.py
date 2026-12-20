@@ -105,6 +105,32 @@ class DeveloperCleanupTests(unittest.TestCase):
         self.assertEqual(len(self.commands), 2)
         self.assertTrue(all(argv[1:3] == ['config', 'get'] for argv in self.commands))
 
+    def test_owner_never_cleans_new_or_replaced_cache_directories(self):
+        for name, change in [('pip-cache', 'replace'), ('npm-cache', 'replace'),
+                             ('npm-cache', 'create'), ('npm-cache', 'link')]:
+            target = self.cache / '_cacache' if name == 'npm-cache' else self.cache
+            saved = self.home / 'saved'
+            self.commands.clear()
+            with self.subTest(name=name, change=change), patch.object(cleanup.shutil, 'which', return_value='/stub/tool'), \
+                    patch.object(cleanup, 'run', side_effect=self.query), contextlib.redirect_stdout(io.StringIO()):
+                if change == 'create':
+                    target.rename(saved)
+                plan = cleanup.development_plan(name, 1)
+                plan.preview()
+                if change != 'create':
+                    target.rename(saved)
+                if change == 'link':
+                    target.symlink_to(saved, target_is_directory=True)
+                else:
+                    target.mkdir()
+                try:
+                    with self.assertRaises(ValueError):
+                        plan.apply(1)
+                    self.assertEqual(len(self.commands), 2)
+                finally:
+                    target.unlink() if change == 'link' else target.rmdir()
+                    saved.rename(target)
+
     def test_missing_optional_tool_does_not_block_available_tool(self):
         with patch.object(cleanup.shutil, 'which', side_effect=lambda tool: '/stub/npm' if tool == 'npm' else None), patch.object(cleanup, 'run', side_effect=self.query), contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(system.main(['clean', 'npm-cache', '--dry-run']), 0)
@@ -144,6 +170,19 @@ class DeveloperCleanupTests(unittest.TestCase):
         self.assertEqual(list(derived.iterdir()), [])
         self.assertEqual(archive.read_text(), 'archive')
         self.assertEqual((self.cache / 'artifact').read_bytes(), b'123456')
+
+    def test_replaced_derived_data_directory_is_not_approved(self):
+        derived = self.home / 'Library/Developer/Xcode/DerivedData'
+        derived.mkdir(parents=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            plan = cleanup.development_plan('xcode-derived', 1)
+            plan.preview()
+            derived.rename(derived.with_name('previous'))
+            derived.mkdir()
+            (derived / 'new-build').touch()
+            with self.assertRaises(ValueError):
+                plan.apply(1)
+        self.assertTrue((derived / 'new-build').exists())
 
     def test_xcode_rejects_symlink_in_every_cache_path_component(self):
         for relative in ('Library', 'Library/Developer', 'Library/Developer/Xcode', 'Library/Developer/Xcode/DerivedData'):

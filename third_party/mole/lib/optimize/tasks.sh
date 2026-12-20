@@ -437,6 +437,15 @@ opt_network_optimization() {
     esac
 }
 
+# SQLite can also modify its journal and shared-memory sidecars.
+opt_database_whitelisted() {
+    local path="$1" suffix
+    for suffix in "" -wal -shm -journal; do
+        is_path_whitelisted "$path$suffix" && return 0
+    done
+    return 1
+}
+
 # Quarantine database cleanup (Gatekeeper download history).
 opt_quarantine_cleanup() {
     if [[ "${MO_DEBUG:-}" == "1" ]]; then
@@ -461,9 +470,9 @@ opt_quarantine_cleanup() {
         return 0
     fi
 
-    if should_protect_path "$quarantine_db"; then
-        opt_msg "Quarantine database already clean"
-        optimize_task_result "$MOLE_OPTIMIZE_OUTCOME_UNCHANGED"
+    if opt_database_whitelisted "$quarantine_db" || should_protect_path "$quarantine_db"; then
+        opt_msg "Skipped protected quarantine database"
+        optimize_task_result "$MOLE_OPTIMIZE_OUTCOME_SKIPPED"
         return 0
     fi
 
@@ -561,6 +570,7 @@ opt_sqlite_vacuum() {
     local timed_out=0
     local failed=0
     local policy_skipped=0
+    local protected=0
     local already_optimal=0
     # Paths held back only by the size ceiling (issue #1367): never claim
     # "all already optimized" when this list is non-empty.
@@ -571,7 +581,10 @@ opt_sqlite_vacuum() {
             [[ ! -f "$db_file" ]] && continue
             [[ "$db_file" == *"-wal" || "$db_file" == *"-shm" ]] && continue
 
-            should_protect_path "$db_file" && continue
+            if opt_database_whitelisted "$db_file" || should_protect_path "$db_file"; then
+                protected=$((protected + 1))
+                continue
+            fi
 
             case "$(file -b "$db_file" 2> /dev/null || true)" in
                 *SQLite*) ;;
@@ -650,7 +663,7 @@ opt_sqlite_vacuum() {
         opt_msg "Optimized $vacuumed databases for Mail, Safari, Messages"
     elif [[ $timed_out -ne 0 || $failed -ne 0 ]]; then
         echo -e "  ${YELLOW}${ICON_WARNING}${NC} Database optimization incomplete"
-    elif [[ $policy_skipped -gt 0 ]]; then
+    elif [[ $policy_skipped -gt 0 || $protected -gt 0 ]]; then
         opt_msg "No databases compacted"
     elif [[ $already_optimal -gt 0 ]]; then
         opt_msg "All databases already optimized"
@@ -684,7 +697,10 @@ opt_sqlite_vacuum() {
         echo -e "  ${YELLOW}${ICON_WARNING}${NC} Failed on $failed databases"
     fi
 
-    optimize_task_result_from_counts "$vacuumed" "$((timed_out + failed))" "$policy_skipped"
+    if [[ $protected -gt 0 ]]; then
+        opt_msg "Skipped $protected protected databases"
+    fi
+    optimize_task_result_from_counts "$vacuumed" "$((timed_out + failed))" "$((policy_skipped + protected))"
 }
 
 # Removed high-risk optimizations:
@@ -1321,6 +1337,7 @@ opt_shared_file_list_repair() {
     fi
 
     local repaired=0
+    local protected=0
     local scan_failed=0
     local remove_failed=0
     local scan_file=""
@@ -1364,11 +1381,13 @@ opt_shared_file_list_repair() {
         [[ -f "$sfl_file" ]] || continue
         # Skip recent-documents list (user data, not a cache)
         [[ "$sfl_file" == *"ApplicationRecentDocuments"* ]] && continue
+        if is_path_whitelisted "$sfl_file" || should_protect_path "$sfl_file"; then
+            protected=$((protected + 1))
+            continue
+        fi
         if ! plutil -lint "$sfl_file" > /dev/null 2>&1; then
             local remove_rc=0
-            if [[ "${MOLE_DRY_RUN:-0}" != "1" ]]; then
-                safe_remove "$sfl_file" true > /dev/null 2>&1 || remove_rc=$?
-            fi
+            safe_remove "$sfl_file" true > /dev/null 2>&1 || remove_rc=$?
             if mole_rc_timeout_or_signal "$remove_rc"; then
                 return "$remove_rc"
             elif [[ $remove_rc -eq 0 ]]; then
@@ -1379,9 +1398,16 @@ opt_shared_file_list_repair() {
         fi
     done < "$scan_file"
 
+    if [[ $protected -gt 0 ]]; then
+        opt_msg "Skipped $protected protected shared file list(s)"
+    fi
     if [[ $repaired -gt 0 ]]; then
-        opt_msg "Repaired $repaired corrupted shared file list(s)"
-    elif [[ $scan_failed -eq 0 && $remove_failed -eq 0 ]]; then
+        if [[ "${MOLE_DRY_RUN:-0}" == "1" ]]; then
+            opt_msg "Would repair $repaired corrupted shared file list(s)"
+        else
+            opt_msg "Repaired $repaired corrupted shared file list(s)"
+        fi
+    elif [[ $scan_failed -eq 0 && $remove_failed -eq 0 && $protected -eq 0 ]]; then
         opt_msg "Shared file lists all healthy"
     fi
     if [[ $remove_failed -gt 0 ]]; then
@@ -1424,6 +1450,11 @@ opt_notification_cleanup() {
         return 0
     fi
     debug_log "Notification Center database: $nc_db"
+    if opt_database_whitelisted "$nc_db"; then
+        opt_msg "Skipped protected Notification Center database"
+        optimize_task_result "$MOLE_OPTIMIZE_OUTCOME_SKIPPED"
+        return 0
+    fi
 
     local db_size=""
     if ! db_size=$(opt_existing_file_size_kb_strict "$nc_db"); then
@@ -1516,6 +1547,11 @@ opt_coreduet_cleanup() {
     if [[ ! -f "$knowledge_db" ]]; then
         opt_msg "Knowledge database not found"
         optimize_task_result "$MOLE_OPTIMIZE_OUTCOME_UNCHANGED"
+        return 0
+    fi
+    if opt_database_whitelisted "$knowledge_db"; then
+        opt_msg "Skipped protected Knowledge database"
+        optimize_task_result "$MOLE_OPTIMIZE_OUTCOME_SKIPPED"
         return 0
     fi
 

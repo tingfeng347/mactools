@@ -282,6 +282,12 @@ def clean(args):
         choices, status = choose_cleanup(args, choices)
         if status or not choices:
             return status
+    elif not (args.list or args.dry_run):
+        # A search narrows the menu. It cannot grant permission to clean every match.
+        if len(args.query) != 1 or args.query[0].lower() not in choices:
+            raise ValueError(text('执行清理需要完整的项目 ID。请用 ma clean --list 查看，再指定项目或在菜单中选择。',
+                                  'Specify a full cleanup ID from ma clean --list, or select it in the menu.'))
+        choices = [args.query[0].lower()]
     # Build plans from current inventory only after selection. No cached names
     # can authorize cleanup, and unused scopes never need a Homebrew query.
     brew_choices = [name for name in choices if name not in cache_info() and name not in mole_info()]
@@ -349,7 +355,8 @@ def main(argv=None):
             sub.add_argument('--dev', action='store_true', help=text('仅开发工具和构建缓存', 'Only developer-tool and build caches'))
             sub.add_argument('--list', action='store_true', help=text('只列出可用的清理计划', 'List available cleanup plans only'))
             sub.add_argument('--dry-run', action='store_true', help=text('仅预览，不执行清理', 'Preview without applying cleanup'))
-            sub.add_argument('--yes', '-y', action='store_true')
+            sub.add_argument('--yes', '-y', action='store_true', help=text(
+                '指定完整项目 ID 后跳过确认', 'Skip confirmation for a fully specified cleanup ID'))
             sub.add_argument('-e', '--exact', action='store_true')
             sub.add_argument('--generate', action='store_true', help=argparse.SUPPRESS)
             sub.add_argument('--preview-action', choices=('formula-cache', 'cask-cache', 'autoremove', 'brew-cache', *cache_info(), *mole_info()), help=argparse.SUPPRESS)

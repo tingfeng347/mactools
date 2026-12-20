@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from mactools_runtime import text
 
-BUNDLE_SHA256 = '2327034e5e3642495f3c792ef995b15565bd1c82fa30e8c25acf645dff1e4572'
+BUNDLE_SHA256 = 'e88e9e1afcd783a5fbd265dbeebf75d73d8f58101d2a1159b88f0ee15d0ba30f'
 
 
 def mole_info():
@@ -28,11 +28,12 @@ def mole_info():
         ('frontend-cache', 'web', '前端构建缓存', 'Frontend build caches', 'Vite / Turbo / Webpack', 'Vite / Turbo / Webpack'),
         ('ruby-cache', 'ruby', 'Ruby / Perl 缓存', 'Ruby / Perl caches', '下载与构建缓存', 'Download / build caches'),
         ('cloud-cli-cache', 'cli', '云工具缓存', 'Cloud CLI caches', 'GitHub / 云 CLI 缓存', 'GitHub / cloud CLI caches'),
-        ('ai-cache', 'ai', 'AI 工具旧版本与缓存', 'AI tool caches and old versions', '保留当前版本与会话', 'Preserve active versions / sessions'),
+        ('ai-cache', 'ai', 'AI 工具旧版本与缓存', 'AI tool caches and old versions', '保留运行中的浏览器', 'Keep browsers running'),
+        ('orphan-browsers', 'process', '结束孤立的自动化浏览器进程', 'Stop orphaned automation browsers', '核对 PID 后 TERM / KILL', 'Verify PID, TERM / KILL'),
         ('language-cache', 'lang', '其他语言与工具缓存', 'Other language tool caches', 'Python / mise / PHP / Hex', 'Python / mise / PHP / Hex'),
         ('build-tools-cache', 'build', '构建与命令行工具缓存', 'Build and CLI tool caches', 'Docker / CI / Shell / API', 'Docker / CI / Shell / API'),
         ('editor-cache', 'editor', '编辑器缓存与日志', 'Editor caches and logs', 'VS Code / JetBrains', 'VS Code / JetBrains'),
-        ('xcode-extra', 'xcode', 'Xcode 额外缓存', 'Additional Xcode caches', '文档缓存与测试设备', 'Docs / XCTest devices'),
+        ('xcode-extra', 'xcode', 'Xcode 测试设备', 'Xcode test devices', '仅 XCTestDevices，跳过系统文档缓存', 'XCTestDevices only, skip system documentation caches'),
         ('project-cache', 'build', '项目构建缓存', 'Project build caches', '可再生缓存，保护 Git 文件', 'Rebuildable caches, Git guarded'),
         ('project-artifacts', 'build', '闲置项目依赖与产物', 'Inactive project artifacts', '闲置至少 7 天', 'Inactive at least 7 days'),
         ('installers', 'file', '下载的安装包', 'Downloaded installers', 'DMG / PKG / 安装压缩包', 'DMG / PKG / installer archives'),
@@ -67,7 +68,7 @@ def mole_info():
 
 
 MOLE_DEV_ACTIONS = frozenset(('rust-cache', 'jvm-cache', 'frontend-cache', 'ruby-cache',
-                              'cloud-cli-cache', 'ai-cache', 'editor-cache',
+                              'cloud-cli-cache', 'ai-cache', 'orphan-browsers', 'editor-cache',
                               'xcode-extra', 'project-cache', 'project-artifacts',
                               'language-cache', 'build-tools-cache', 'mobile-cache',
                               'toolbox-cache', 'nix-garbage'))

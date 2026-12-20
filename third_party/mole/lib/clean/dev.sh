@@ -49,11 +49,9 @@ clean_tool_cache() {
                 log_operation "${MOLE_CURRENT_COMMAND:-clean}" "REMOVED" "${cache_path:-$description}" "owner command: $description"
             fi
         elif ! mole_rc_signal "$command_rc"; then
-            # Routine owner failures stay in diagnostics, without a success
-            # row or activity marker. A timeout here skips this one tool, and
-            # mole.log names it so a slow tool is not left to guesswork.
-            # Owners may return errno-derived statuses such as npm's 243.
-            # Only a status that names a real signal can cancel later work.
+            # Keep processing unrelated tools. The adapter aggregates failures
+            # separately from guards, cancellations and absent cache roots.
+            log_operation "${MOLE_CURRENT_COMMAND:-clean}" "FAILED" "${cache_path:-$description}" "$description (exit $command_rc)"
             debug_log "$description: owner command exited $command_rc: $*"
             if mole_rc_timeout "$command_rc"; then
                 log_warning_to_file "$description timed out and was skipped: $*"
@@ -224,6 +222,9 @@ clean_github_cli_cache() {
         debug_log "Skipping GitHub CLI cache because gh config clear-cache is unavailable"
         return 0
     fi
+    if declare -F ma_cache_roots > /dev/null; then
+        ma_cache_roots gh "$physical_cache_path" || return 0
+    fi
 
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "  ${YELLOW}${ICON_DRY_RUN}${NC} GitHub CLI cache · would clean"
@@ -256,11 +257,12 @@ clean_github_cli_cache() {
         "owner active")
             mole_defer_cleanup_family "GitHub CLI"
             ;;
-        "process state unknown" | "cache path changed" | "owner cleanup failed")
+        "process state unknown" | "cache path changed")
             echo -e "  ${GRAY}${ICON_WARNING}${NC} GitHub CLI cache · stopped (${_MOLE_GITHUB_CLI_CLEAR_REASON})"
             note_activity
             ;;
         *)
+            log_operation "${MOLE_CURRENT_COMMAND:-clean}" "FAILED" "$cache_path" "GitHub CLI cache (exit $clear_status)"
             echo -e "  ${GRAY}${ICON_WARNING}${NC} GitHub CLI cache · stopped (owner cleanup failed)"
             note_activity
             ;;
@@ -319,6 +321,9 @@ clean_conda_metadata_caches() {
             conda_pkg_roots+=("$root")
         done
         conda_cache_whitelisted "${conda_pkg_roots[@]}" && return 0
+        if declare -F ma_cache_roots > /dev/null; then
+            ma_cache_roots conda "${conda_pkg_roots[@]}" || return 0
+        fi
         clean_tool_cache "conda index/tarball/log caches" "${conda_pkg_roots[0]}" \
             run_with_timeout "$MOLE_TIMEOUT_DISK_VERIFY_SEC" conda clean --yes --index-cache --tarballs --logfiles || return $?
         return 0
@@ -1128,15 +1133,7 @@ clean_dev_mise() {
     [[ $mise_cache_rc -eq 0 ]] || return 0
 
     if command -v mise > /dev/null 2>&1; then
-        if [[ "${DRY_RUN:-false}" != "true" ]]; then
-            clean_tool_cache "mise cache" "$mise_cache_path" run_with_timeout "$MOLE_TIMEOUT_PKG_CLEANUP_SEC" mise cache clear || return $?
-        elif is_path_whitelisted "$mise_cache_path"; then
-            echo -e "  ${YELLOW}${ICON_DRY_RUN}${NC} mise cache · would skip (whitelist)"
-            note_activity
-        else
-            echo -e "  ${YELLOW}${ICON_DRY_RUN}${NC} mise cache · would clean"
-            note_activity
-        fi
+        clean_tool_cache "mise cache" "$mise_cache_path" run_with_timeout "$MOLE_TIMEOUT_PKG_CLEANUP_SEC" mise cache clear || return $?
         # The owner command is authoritative, including failure and timeout.
         # Do not bypass its result with direct deletion of the same root.
         return 0
@@ -3963,7 +3960,7 @@ _automation_browser_process_records() {
             command = $9
             for (i = 10; i <= NF; i++) command = command " " $i
         }
-        command ~ /playwright_chromiumdev_profile/ {
+        command ~ /(^|[[:space:]])--user-data-dir=[^[:space:]]*\/playwright_chromiumdev_profile-[^[:space:]]+/ {
             print $1 "|" $4 " " $5 " " $6 " " $7 " " $8
         }'
 }
@@ -3986,17 +3983,27 @@ _automation_browser_process_matches_record() {
 }
 
 clean_dev_automation_browsers() {
+    local scope="${1:-all}"
     local -a leaked_processes=()
     local process_rows=""
     local ps_rc=0
-    process_rows=$(LC_ALL=C run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
-        ps -Ao pid=,ppid=,etime=,lstart=,command= -ww 2> /dev/null) || ps_rc=$?
+    if [[ "$scope" != profiles ]]; then
+        process_rows=$(LC_ALL=C run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
+            ps -Ao pid=,ppid=,etime=,lstart=,command= -ww 2> /dev/null) || ps_rc=$?
+    fi
     if mole_rc_timeout_or_signal "$ps_rc"; then
         return "$ps_rc"
-    elif [[ $ps_rc -eq 0 ]]; then
+    elif [[ "$scope" == processes && $ps_rc -ne 0 ]]; then
+        printf '  Failed to inspect automation browser processes\n' >&2
+        return "$ps_rc"
+    elif [[ -n "$process_rows" && $ps_rc -eq 0 ]]; then
         local process_record
         while IFS= read -r process_record; do
-            [[ -n "$process_record" ]] && leaked_processes+=("$process_record")
+            [[ -n "$process_record" ]] || continue
+            if declare -F ma_browser_target > /dev/null; then
+                ma_browser_target "$process_record" || continue
+            fi
+            leaked_processes+=("$process_record")
         done < <(printf '%s\n' "$process_rows" | _automation_browser_process_records | sort -n)
     fi
 
@@ -4004,8 +4011,10 @@ clean_dev_automation_browsers() {
     # live process still references. Only a clean "no match" (exit 1) proves
     # that; any other pgrep status is an unknown state and keeps the profile.
     local -a stale_profiles=()
-    local tmpdir
-    tmpdir=$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null) || tmpdir=""
+    local tmpdir=""
+    if [[ "$scope" != processes ]]; then
+        tmpdir=$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null) || tmpdir=""
+    fi
     if [[ -n "$tmpdir" ]]; then
         local d now age_hours
         now=$(date +%s)
@@ -4041,6 +4050,8 @@ clean_dev_automation_browsers() {
                 if kill -TERM "$pid" 2> /dev/null; then
                     stopped=$((stopped + 1))
                     term_processes+=("$process_record")
+                else
+                    log_operation clean FAILED "PID $pid" "could not send TERM"
                 fi
             done
             if [[ ${#term_processes[@]} -gt 0 ]]; then
@@ -4056,11 +4067,11 @@ clean_dev_automation_browsers() {
                     if mole_rc_timeout_or_signal "$match_rc"; then
                         return "$match_rc"
                     elif [[ $match_rc -eq 0 ]]; then
-                        kill -9 "$pid" 2> /dev/null || true
+                        kill -9 "$pid" 2> /dev/null || log_operation clean FAILED "PID $pid" "could not send KILL"
                     fi
                 done
             fi
-            echo -e "  ${GREEN}${ICON_SUCCESS}${NC} Leaked automation browsers · stopped ${stopped} processes"
+            echo -e "  ${GREEN}${ICON_SUCCESS}${NC} Leaked automation browsers · sent TERM to ${stopped} processes"
         fi
         note_activity
     fi

@@ -1,6 +1,7 @@
 """Extended Mole scopes use disposable homes; admin and owner commands are fake."""
 import contextlib
 import io
+import json
 import os
 import pty
 import select
@@ -94,6 +95,44 @@ class ExtendedEngine(unittest.TestCase):
         self.assertTrue(original.exists())
         self.assertFalse((self.home / 'sudo-called').exists())
 
+    def test_browser_signals_are_limited_to_reviewed_process_identities(self):
+        self.fake('ps', '''if [[ -f "$HOME/resumed" ]]; then
+            sed 's/^950004 1 /950004 21 /' "$HOME/processes"
+        else
+            cat "$HOME/processes"
+        fi''')
+        self.fake('getconf', '[[ "$1" == DARWIN_USER_TEMP_DIR ]] && exit 1; /usr/bin/getconf "$@"')
+        bridge = self.engine / 'mactools-bridge.sh'
+        script = bridge.read_text()
+        # Stub the shell builtin inside this disposable engine. No real signals.
+        self.assertIn('start_section "$category"', script)
+        bridge.write_text(script.replace('start_section "$category"', '''
+kill() {
+    echo "$*" >> "$HOME/signals"
+    if [[ "$*" == "-TERM 950004" ]]; then touch "$HOME/resumed"; fi
+}
+start_section "$category"'''))
+        def row(pid, start):
+            return f'{pid} 1 02:10:00 Sat Dec 19 {start} 2026 Chromium --user-data-dir=/tmp/playwright_chromiumdev_profile-dummy\n'
+        same = row(950001, '08:00:00')
+        resumed = row(950004, '09:00:00')
+        unrelated = '950005 1 03:20:00 Sat Dec 19 07:00:00 2026 less playwright_chromiumdev_profile-notes\n'
+        table = self.file('processes', (same + row(950002, '09:00:00') + resumed + unrelated).encode())
+        with self.plan('ai-cache') as plan:
+            plan.preview()
+            plan.apply(30)
+            self.assertFalse((self.home / 'signals').exists(), self.output)
+            self.assertNotIn('950001', self.output)
+        with self.plan('orphan-browsers') as plan:
+            plan.preview()
+            self.assertFalse((self.home / 'signals').exists())
+            table.write_text(same + row(950002, '09:01:00') + row(950003, '08:00:00') + resumed + unrelated)
+            plan.apply(30)
+        self.assertEqual((self.home / 'signals').read_text().splitlines(),
+                         ['-TERM 950001', '-TERM 950004', '-9 950001'])
+        self.assertIn('950001', self.output)
+        self.assertNotIn('950005', self.output)
+
     def test_saved_states_use_upstream_age_guard(self):
         old = self.file('Library/Saved Application State/com.example.old.savedState/state')
         young = self.file('Library/Saved Application State/com.example.new.savedState/state')
@@ -129,6 +168,118 @@ class ExtendedEngine(unittest.TestCase):
         self.assertFalse(old.exists(), self.output)
         self.assertTrue(new.exists())
 
+    def test_mise_owner_is_reviewed_and_rebound(self):
+        self.env['PATH'] = f'{self.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin'
+        self.fake('pip3', 'exit 1')
+        self.fake('mise', '''case "$*" in
+        "cache path") echo "$HOME/.cache/mise";;
+        "cache clear") echo clear >> "$HOME/mise-log";;
+        esac''')
+        directory = self.file('.cache/mise/entry').parent
+        for change in ('replaced', 'unchanged', 'protected'):
+            if change == 'protected':
+                self.file('.config/mactools/mole/whitelist', bytes(directory))
+            with self.subTest(change=change), self.plan('language-cache') as plan:
+                plan.preview()
+                self.assertEqual(b'mise' in plan.ledger.read_bytes(), change != 'protected')
+                log = self.home / 'mise-log'
+                self.assertFalse(log.exists())
+                if change == 'replaced':
+                    directory.rename(directory.with_name('previous'))
+                    self.file('.cache/mise/new')
+                plan.apply(30)
+                self.assertEqual(log.exists(), change == 'unchanged', self.output)
+                log.unlink(missing_ok=True)
+
+    def test_xcode_extra_skips_system_documentation_without_requesting_admin(self):
+        with self.plan('xcode-extra') as plan:
+            plan.preview()
+            self.assertIn('documentation cache', self.output)
+            self.assertIn('skipped', self.output)
+            self.assertNotIn(b'Documentation', plan.ledger.read_bytes())
+            plan.apply(30)
+        self.assertFalse((self.home / 'sudo-called').exists())
+
+    def test_failed_cache_owner_is_not_reported_as_no_work(self):
+        self.env['PATH'] = f'{self.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin'
+        self.file('.cache/pip/data')
+        self.fake('pip3', '''case "$*" in
+        "--version") exit 0;;
+        "cache dir") echo "$HOME/.cache/pip";;
+        "cache purge") exit 38;;
+        esac''')
+        with self.plan('language-cache') as plan:
+            plan.preview()
+            self.output = ''
+            with self.assertRaises(ValueError):
+                plan.apply(30)
+        self.assertIn('pip cache', self.output)
+        self.assertIn('38', self.output)
+        self.assertNotIn('Nothing to clean', self.output)
+
+    def test_failed_removal_reports_partial_failure_and_allows_other_files(self):
+        denied = self.file('.Trash/denied')
+        removed = self.file('.Trash/other')
+        self.fake('rm', '''for path in "$@"; do
+        if [[ "$path" == "$HOME/.Trash/denied" ]]; then echo "Permission denied" >&2; exit 1; fi
+        done
+        exec /bin/rm "$@"''')
+        with self.plan('trash') as plan:
+            plan.preview()
+            self.output = ''
+            with self.assertRaises(ValueError):
+                plan.apply(30)
+        self.assertTrue(denied.exists())
+        self.assertFalse(removed.exists(), self.output)
+        self.assertIn('denied', self.output)
+        self.assertIn('failed', self.output.lower())
+        self.assertNotIn('Nothing to clean', self.output)
+
+    def test_no_targets_is_successful(self):
+        with self.plan('trash') as plan:
+            plan.preview()
+            plan.apply(30)
+        self.assertIn('Nothing to clean', self.output)
+
+    def test_gh_owner_only_clears_same_reviewed_root(self):
+        self.fake('pgrep', 'exit 1')
+        self.fake('gh', '[[ "$*" != "config clear-cache" ]] || echo clear >> "$HOME/gh-log"')
+        root = self.home / '.cache/gh'
+        for change in ('added', 'replaced', 'unchanged'):
+            with self.subTest(change=change), self.plan('cloud-cli-cache') as plan:
+                plan.preview()
+                if change == 'replaced':
+                    root.rename(root.with_name('previous'))
+                self.file('.cache/gh/new')
+                plan.apply(30)
+                self.assertEqual((self.home / 'gh-log').exists(), change == 'unchanged')
+
+    def test_conda_binds_every_cache_directory_before_global_cleanup(self):
+        self.env['PATH'] = f'{self.fakebin}:/usr/bin:/bin:/usr/sbin:/sbin'
+        self.fake('pip3', 'exit 1')
+        self.fake('conda', '''case "$1" in
+        info) cat "$HOME/info";;
+        clean) echo clean >> "$HOME/cleaned";;
+        esac''')
+        roots = [self.file(f'{s}/cache').parent for s in ('A', 'B', 'C')]
+        def configure(paths):
+            self.file('info', json.dumps({'pkgs_dirs': list(map(str, paths))}).encode())
+        for change in ('added', 'removed', 'redirected', 'replaced', 'unchanged'):
+            configure(roots[:2])
+            with self.subTest(change=change), self.plan('language-cache') as plan:
+                plan.preview()
+                if change == 'replaced':
+                    roots[1].rename(self.home / 'old-B')
+                    self.file('B/new')
+                elif change == 'redirected':
+                    configure([roots[0], roots[2]])
+                elif change == 'added':
+                    configure(roots)
+                elif change == 'removed':
+                    configure(roots[:1])
+                plan.apply(30)
+                self.assertEqual((self.home / 'cleaned').exists(), change == 'unchanged')
+
     def test_dedicated_actions_keep_whitelist(self):
         trash = self.file('.Trash/keep')
         self.file('.config/mactools/mole/whitelist', (str(trash) + '\n').encode())
@@ -136,6 +287,24 @@ class ExtendedEngine(unittest.TestCase):
             plan.preview()
             plan.apply(30)
         self.assertTrue(trash.exists())
+
+    def test_whitelist_last_path_is_effective_with_or_without_newline(self):
+        keep = self.file('.Trash/keep')
+        rules = self.file('.config/mactools/mole/whitelist', b'')
+        for prefix in ('', '~/other\n# protected\n\n'):
+            for suffix in ('', '\n'):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    rules.write_text(prefix + str(keep) + suffix)
+                    with self.plan('trash') as plan:
+                        plan.preview()
+                        plan.apply(30)
+                    self.assertTrue(keep.exists())
+        # A protected child can protect its entire parent. Run the control separately.
+        rules.write_text('# no custom paths\n')
+        with self.plan('trash') as plan:
+            plan.preview()
+            plan.apply(30)
+        self.assertFalse(keep.exists())
 
     def test_review_scopes_do_not_acquire_admin_or_delete(self):
         marker = self.file('Documents/keep')
