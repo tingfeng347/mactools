@@ -3,6 +3,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import subprocess
 import tempfile
 import time
@@ -67,6 +68,11 @@ class CLI(unittest.TestCase):
                         output = data.decode().replace('\r\n', '\n')
                         self.assertEqual(process.returncode, 0)
                         self.assertEqual('\033[' in output, expected)
+                        if expected:
+                            self.assertIn('\033[1;36mma install\033[0m firefox', output)
+                            self.assertIn('\033[33mmaci\033[0m --formula wget', output)
+                            self.assertEqual(set(re.findall(r'\033\[([0-9;]+)m', output)),
+                                             {'0', '1', '2', '1;36', '33'})
                         plain_env = dict(env)
                         comparison = subprocess.check_output([str(ROOT / 'bin/ma')], env=plain_env, text=True)
                         self.assertEqual(re.sub(r'\033\[[0-9;]*m', '', output), comparison)
@@ -106,6 +112,47 @@ class CLI(unittest.TestCase):
         self.assertEqual(self.invoke('--help', executable=shortcut).stdout,
                          self.invoke('install', '--help').stdout)
 
+    def test_documented_bash_activation_registers_every_command_on_system_bash(self):
+        env = dict(self.env, PATH=str(ROOT / 'bin') + os.pathsep + self.env['PATH'])
+        for doc in ('USAGE.md', 'USAGE.en.md'):
+            with self.subTest(doc=doc):
+                snippet = (ROOT / 'docs' / doc).read_text().split('# Bash\n', 1)[1].splitlines()[0]
+                self.assertIn('ma completion bash', snippet)
+                script = snippet + '\ncomplete -p ma maci macr macu macd macc maco macm maca mato'
+                result = subprocess.run(['/bin/bash', '--noprofile', '--norc', '-c', script],
+                                        env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.count('_mactools_complete'), 10)
+
+    def test_mirror_completion_contains_public_options_for_command_and_shortcut(self):
+        help_text = self.invoke('mirror', '--help').stdout
+        expected = set(re.findall(r'--[a-z][a-z-]*', help_text))
+        self.assertIn('--shell', expected)
+        probes = {
+            'bash': (['/bin/bash', '--noprofile', '--norc'],
+                     'COMP_WORDS=({cmd} --); COMP_CWORD=$((${#COMP_WORDS[@]}-1)); '
+                     '_mactools_complete; printf "%s\\n" "${COMPREPLY[@]}"'),
+            'zsh': (['/bin/zsh', '-f'],
+                    'words=({cmd} --); CURRENT=$#words; _mactools_complete'),
+            'fish': (['fish', '--no-config'], 'complete -C "{cmd} --"'),
+        }
+        for shell, (argv, probe) in probes.items():
+            source = self.invoke('completion', shell).stdout
+            if not shutil.which(argv[0]):
+                self.assertIn('complete -c macm -l shell', source)
+                self.assertIn("from mirror' -l shell", source)
+                continue
+            if shell == 'zsh':
+                source = 'compdef() { :; }\ncompadd() { print -rl -- "$@"; }\n' + source
+            for cmd in ('ma mirror', 'macm'):
+                with self.subTest(shell=shell, command=cmd):
+                    result = subprocess.run(argv, input=source + '\n' + probe.replace('{cmd}', cmd),
+                                            env=dict(self.env, HOME=str(self.root)),
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    offered = set(re.findall(r'--[a-z][a-z-]*', result.stdout))
+                    self.assertFalse(expected - offered, expected - offered)
+
     def test_completion_parses_without_mutation(self):
         for shell in ('bash', 'zsh', 'fish'):
             result = self.invoke('completion', shell)
@@ -134,6 +181,53 @@ class Install(unittest.TestCase):
     def script(self, name, *args):
         return subprocess.run(['/bin/bash', str(ROOT / name), *args], env=self.env,
                               capture_output=True, text=True, timeout=30)
+
+    def test_installer_and_uninstaller_leave_foreign_names_alone(self):
+        target = self.root / 'foreign'
+        target.mkdir()
+        (target / 'ma').write_text('unrelated')
+        (target / 'maci').symlink_to('ma')
+        for flags in (['--dry-run'], []):
+            result = self.script('uninstall.sh', '--bin-dir', str(target), *flags)
+            self.assertNotIn('Remove:', result.stdout)
+            self.assertEqual((target / 'ma').read_text(), 'unrelated')
+            self.assertTrue((target / 'maci').is_symlink())
+        result = self.script('install.sh', '--bin-dir', str(target))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--replace-existing', result.stderr)
+        self.assertEqual((target / 'ma').read_text(), 'unrelated')
+        self.assertTrue((target / 'maci').is_symlink())
+        self.assertFalse((target / 'mactools.py').exists())
+
+    def test_piped_installer_does_not_use_the_current_checkout_as_a_source(self):
+        env = dict(self.env, MACTOOLS_DOWNLOAD_BASES=ROOT.as_uri())
+        target = self.root / 'piped'
+        for cwd in (ROOT, self.root):
+            with self.subTest(cwd=cwd):
+                result = subprocess.run(['/bin/bash', '-s', '--', '--dry-run', '--bin-dir', str(target)],
+                                        input=(ROOT / 'install.sh').read_text(), env=env, cwd=cwd,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn('unbound variable', result.stderr)
+                self.assertIn('Download ma\n', result.stdout)
+                self.assertFalse(target.exists())
+
+    def test_upgrade_and_removal_preserve_modified_or_replaced_payload(self):
+        target = self.root / 'managed'
+        self.assertEqual(self.script('install.sh', '--bin-dir', str(target)).returncode, 0)
+        (target / 'ma').write_text('edited')
+        (target / 'replacement').write_bytes((target / 'macr').read_bytes())
+        os.replace(target / 'replacement', target / 'macr')
+        (target / 'maci').unlink()
+        (target / 'maci').symlink_to('ma')
+        self.assertNotEqual(self.script('install.sh', '--bin-dir', str(target)).returncode, 0)
+        result = self.script('uninstall.sh', '--bin-dir', str(target))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((target / 'ma').read_text(), 'edited')
+        self.assertTrue((target / 'macr').is_file())
+        self.assertTrue((target / 'maci').is_symlink())
+        self.assertFalse((target / 'mactools.py').exists())
+        self.assertIn('Preserved', result.stdout)
 
     def test_lifecycle_custom_path_preserves_unrelated_files(self):
         target = self.root / 'a directory/bin'
@@ -202,16 +296,10 @@ class Install(unittest.TestCase):
         self.assertEqual((target / 'ma').read_text(), 'old')
         self.assertEqual(list(target.iterdir()), [target / 'ma'])
 
-    def test_mid_deployment_failure_restores_files_and_symlinks(self):
-        target = self.root / 'rollback-bin'
-        target.mkdir()
-        original = self.root / 'original-launcher'
-        original.write_text('original executable')
-        (target / 'maci').symlink_to(original)
-        (target / 'macr').write_text('old remove command')
+    def fail_deployment_at(self, target, name):
         injected = self.root / 'failure-injection'
         injected.mkdir()
-        # Fail once after two replacements. Rollback itself uses real os.replace.
+        # Fail once. Rollback itself uses real os.replace.
         (injected / 'sitecustomize.py').write_text('''import os
 from pathlib import Path
 _replace = os.replace
@@ -219,7 +307,7 @@ _failed = False
 def replace(source, destination, *args, **kwargs):
     global _failed
     source, destination = Path(source), Path(destination)
-    if (not _failed and destination.name == 'macu'
+    if (not _failed and destination.name == os.environ['MACTOOLS_FAIL_AT']
             and destination.parent == Path(os.environ['MACTOOLS_TEST_TARGET'])
             and source.parent.name.startswith('.mactools-stage-')):
         _failed = True
@@ -227,8 +315,72 @@ def replace(source, destination, *args, **kwargs):
     return _replace(source, destination, *args, **kwargs)
 os.replace = replace
 ''')
+        self.env.update(PYTHONPATH=str(injected), MACTOOLS_TEST_TARGET=str(target), MACTOOLS_FAIL_AT=name)
+
+    def test_failed_upgrade_restores_manifest_and_original_file_identities(self):
+        target = self.root / 'upgrade'
+        self.assertEqual(self.script('install.sh', '--bin-dir', str(target)).returncode, 0)
+        before = {p.name: (p.stat().st_ino, p.read_bytes()) for p in target.iterdir()}
+        self.fail_deployment_at(target, '.mactools-install.json')
+        result = self.script('install.sh', '--bin-dir', str(target))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('injected deployment failure', result.stderr)
+        self.assertEqual({p.name: (p.stat().st_ino, p.read_bytes()) for p in target.iterdir()}, before)
+        self.assertEqual(self.script('uninstall.sh', '--bin-dir', str(target)).returncode, 0)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_new_file_created_during_staging_is_preserved(self):
+        target = self.root / 'during'
+        injected = self.root / 'injection'
+        injected.mkdir()
+        (injected / 'sitecustomize.py').write_text('''import os, shutil
+from pathlib import Path
+copy = shutil.copyfile
+def copyfile(source, destination, *args, **kwargs):
+    if Path(destination).name == 'ma':
+        (Path(os.environ['MACTOOLS_TEST_TARGET']) / 'ma').write_text('late arrival')
+    return copy(source, destination, *args, **kwargs)
+shutil.copyfile = copyfile
+''')
         self.env.update(PYTHONPATH=str(injected), MACTOOLS_TEST_TARGET=str(target))
         result = self.script('install.sh', '--bin-dir', str(target))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((target / 'ma').read_text(), 'late arrival')
+        self.assertEqual(list(target.iterdir()), [target / 'ma'])
+
+    def test_concurrent_install_or_uninstall_stops_before_changes(self):
+        import fcntl
+        target = self.root / 'busy'
+        self.assertEqual(self.script('install.sh', '--bin-dir', str(target)).returncode, 0)
+        before = {p.name: p.stat().st_ino for p in target.iterdir()}
+        fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for script in ('install.sh', 'uninstall.sh'):
+            with self.subTest(script=script):
+                result = self.script(script, '--bin-dir', str(target))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('busy', result.stderr)
+                self.assertEqual({p.name: p.stat().st_ino for p in target.iterdir()}, before)
+
+    def test_refuse_resolved_filesystem_root_even_in_preview(self):
+        target = self.root / 'root-link'
+        target.symlink_to('/', target_is_directory=True)
+        for script in ('install.sh', 'uninstall.sh'):
+            with self.subTest(script=script):
+                result = self.script(script, '--bin-dir', str(target), '--dry-run')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('root directory', result.stderr)
+
+    def test_mid_deployment_failure_restores_files_and_symlinks(self):
+        target = self.root / 'rollback-bin'
+        target.mkdir()
+        original = self.root / 'original-launcher'
+        original.write_text('original executable')
+        (target / 'maci').symlink_to(original)
+        (target / 'macr').write_text('old remove command')
+        self.fail_deployment_at(target, 'macu')
+        result = self.script('install.sh', '--bin-dir', str(target), '--replace-existing')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('injected deployment failure', result.stderr)
         self.assertTrue((target / 'maci').is_symlink())
