@@ -477,6 +477,24 @@ class AdditionalClientsTests(unittest.TestCase):
 
 
 class SelectorLayoutTests(unittest.TestCase):
+    def test_duplicate_uninstall_rows_identify_the_copy_and_filter_preview(self):
+        items = [ai.Installation('/fixture/' + prefix + '/bin/codex', 'npm')
+                 for prefix in ('one', 'two with spaces')]
+        def select(argv, **kwargs):
+            rows = kwargs['input'].splitlines()
+            labels = [row.split('\t')[3] for row in rows]
+            self.assertNotEqual(labels[0], labels[1])
+            self.assertIn(items[1].path, labels[1])
+            self.assertTrue(any('--preview=' in option and '{3}' in option for option in argv))
+            return subprocess.CompletedProcess(argv, 0, rows[1] + '\n')
+        with patch.object(ai, 'detect_all', side_effect=lambda name: items if name == 'codex' else []), \
+             patch.object(ai.shutil, 'which', return_value='/bin/fzf'), patch.object(ai, 'run', side_effect=select):
+            self.assertEqual(ai.choose('uninstall'), [('codex', items[1])])
+            with redirect_stdout(io.StringIO()) as output:
+                ai.preview_tool('codex', items[1].path)
+            self.assertIn(items[1].path, output.getvalue())
+            self.assertNotIn(items[0].path, output.getvalue())
+
     def test_layout_and_selection_in_both_languages(self):
         for language in ('zh', 'en'):
             with self.subTest(language=language), patch.dict(os.environ, {
@@ -588,6 +606,31 @@ class HomebrewAndSafetyTests(unittest.TestCase):
         self.assertEqual(ai.plan('pi', found, 'update'),
                          [[str(self.intel / 'bin/brew'), 'upgrade', '--formula', 'pi-coding-agent']])
 
+    def test_nested_runtime_and_unrelated_package_are_not_codex_owners(self):
+        launcher = self.arm / 'bin/codex'
+        for suffix in ('Cellar/node/24.0/lib/node_modules/@openai/codex/bin/codex.js',
+                       'Cellar/codex/1.0/libexec/lib/node_modules/@another/client/bin/codex.js',
+                       'Cellar/node@22/22.0/bin/codex', 'Caskroom/unrelated/2/bin/codex',
+                       'lib/node_modules/@another/client/bin/codex.js',
+                       'lib/node_modules/other/node_modules/@openai/codex/bin/codex.js',
+                       'lib/node_modules/@openai/codex/bin/codex.js'):
+            target = self.executable(self.arm / suffix)
+            if suffix == 'lib/node_modules/@openai/codex/bin/codex.js':
+                (target.parents[1] / 'package.json').write_text('{"name":"@another/client"}')
+            launcher.symlink_to(target)
+            for action in ('remove', 'update'):
+                with self.subTest(suffix=suffix, action=action), redirect_stdout(io.StringIO()), \
+                     self.assertRaises(ValueError):
+                    ai.main([action, 'codex', '--dry-run'])
+            launcher.unlink()
+
+    def test_broken_package_manifest_does_not_prove_npm_ownership(self):
+        launcher = self.arm / 'bin/codex'
+        target = self.executable(self.arm / 'lib/node_modules/@openai/codex/bin/codex.js')
+        (target.parents[1] / 'package.json').symlink_to('missing.json')
+        launcher.symlink_to(target)
+        self.assertEqual(ai.classify('codex', str(launcher)).method, 'unmanaged')
+
     def test_custom_homebrew_prefix_is_discovered_and_cask_token_comes_from_target(self):
         custom = self.root / 'custom'
         self.executable(custom / 'bin/brew')
@@ -638,6 +681,93 @@ class HomebrewAndSafetyTests(unittest.TestCase):
         self.assertFalse(target.parent.exists())
         self.assertEqual(auth.read_text(), 'auth-fixture')
         self.assertEqual(other_package.read_text(), 'preserved')
+
+    def test_native_remove_path_keeps_sibling_versions_and_unknown_files(self):
+        for name in ('codex', 'claude'):
+            root = self.home / '.local/share' / name
+            first = self.executable(root / 'v1' / name)
+            second = self.executable(root / 'v2' / name)
+            note = root / 'keep.txt'
+            note.write_text('keep')
+            args = ['remove', name, '--path', str(first)]
+            with self.subTest(name=name), patch.dict(os.environ, PATH=f'{first.parent}:{second.parent}'), \
+                 redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ai.main(args + ['--dry-run']), 0)
+                self.assertNotIn('rm -rf', out.getvalue())
+                self.assertEqual(ai.main(args + ['--yes']), 0)
+                self.assertFalse(first.exists())
+                self.assertTrue(second.is_file())
+                self.assertEqual(note.read_text(), 'keep')
+
+    def test_native_second_path_and_all_preserve_unknown_runtime_data(self):
+        for name in ('claude', 'codex'):
+            with self.subTest(name=name):
+                root = self.home / '.local/share' / name
+                first = self.executable(root / 'v1' / name)
+                second = self.executable(root / 'v2' / name)
+                note = root / 'custom'
+                note.write_text('keep')
+                with patch.dict(os.environ, PATH=f'{first.parent}:{second.parent}'), \
+                     redirect_stdout(io.StringIO()):
+                    self.assertEqual(ai.main(['remove', name, '--path', str(second), '--yes']), 0)
+                    self.assertTrue(first.is_file())
+                    self.assertFalse(second.exists())
+                    self.executable(second)
+                    self.assertEqual(ai.main(['remove', '--all', '--yes']), 0)
+                self.assertFalse(first.exists())
+                self.assertFalse(second.exists())
+                self.assertEqual(note.read_text(), 'keep')
+
+    def test_aliases_of_the_same_native_target_are_reviewed_together(self):
+        root = self.home / '.local/share/codex'
+        binary = self.executable(root / 'v1/codex')
+        other = self.executable(root / 'v2/codex')
+        aliases = [self.home / '.local/bin/codex', self.home / 'configured/codex']
+        for link in aliases:
+            link.parent.mkdir(parents=True)
+            link.symlink_to(binary)
+        with patch.dict(os.environ, CODEX_INSTALL_DIR=str(aliases[1].parent)), \
+             redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(len(ai.detect_all('codex')), 1)
+            self.assertEqual(ai.main(['remove', 'codex', '--path', str(aliases[1]), '--yes']), 0)
+        for link in aliases:
+            self.assertIn(str(link), output.getvalue())
+            self.assertFalse(link.is_symlink())
+        self.assertFalse(binary.exists())
+        self.assertTrue(other.is_file())
+
+    def test_native_uninstall_refuses_replaced_launcher_or_binary_after_preview(self):
+        for change in ('launcher', 'binary'):
+            with self.subTest(change=change):
+                home = self.home / change
+                binary = self.executable(home / '.local/share/claude/versions/1.0.0')
+                launcher = home / '.local/bin/claude'
+                launcher.parent.mkdir(parents=True)
+                launcher.symlink_to(binary)
+
+                def replace_during_confirmation(*args):
+                    replacement = self.executable(home / 'new')
+                    replacement.replace(launcher if change == 'launcher' else binary)
+                    return True
+
+                with patch.object(ai.Path, 'home', return_value=home), \
+                     patch.object(ai, 'confirm', side_effect=replace_during_confirmation), \
+                     redirect_stdout(io.StringIO()):
+                    self.assertEqual(ai.main(['remove', 'claude']), 1)
+                self.assertTrue(launcher.exists())
+                self.assertTrue(binary.exists())
+
+    def test_unrecognized_executable_inside_shared_runtime_is_not_owned(self):
+        launcher = self.home / '.local/bin/claude'
+        launcher.parent.mkdir(parents=True)
+        for filename in ('user-script', 'codex-1.2.3', 'qoderclicn-2'):
+            target = self.executable(self.home / '.local/share/claude' / filename)
+            launcher.symlink_to(target)
+            with self.subTest(filename=filename), self.assertRaises(ValueError), redirect_stdout(io.StringIO()):
+                ai.main(['remove', 'claude', '--dry-run'])
+            self.assertTrue(launcher.is_symlink())
+            self.assertTrue(target.exists())
+            launcher.unlink()
 
     def test_installer_download_is_bounded_validated_and_codex_uses_latest(self):
         invalid = [b'<html>error</html>', b'#!/bin/sh\x00']
