@@ -5,6 +5,7 @@ import json
 import fcntl
 import os
 import pty
+import re
 from pathlib import Path
 import signal
 import select
@@ -76,6 +77,98 @@ class ProcessFiltering(unittest.TestCase):
         self.assertEqual(ProcessView('missing').update([process(10, 'a', 1)]), [])
 
 
+class MonitorLayout(unittest.TestCase):
+    def monitor(self, sort='cpu'):
+        from mactools_top_ui import Monitor
+        args = SimpleNamespace(theme='terminal', disk=None, interface=None)
+        with patch('mactools_top_ui.Screen'):
+            monitor = Monitor(None, Sampler(gpu=False), ProcessView(sort=sort), args, 'processes')
+        monitor.sampler.latest = dict(
+            time=1, cpu=None, cores=[None] * 24, load=(1, 2, 3), brand='Test', gpu={},
+            memory={}, network={}, disks={}, volumes=[], errors=[], sample_ms=1,
+            processes=[process(11, 'memory', 500), process(12, 'cpu', 100)])
+        monitor.accept_snapshot()
+        return monitor
+
+    def test_first_cpu_delta_only_reselects_before_user_interaction(self):
+        cases = [('memory', 'c', 10, 11), ('cpu', 'j', 10, 11),
+                 ('cpu', None, 90, 11), ('cpu', 'c', 10, 12)]
+        for sort, key, first_cpu, expected in cases:
+            with self.subTest(sort=sort, key=key):
+                monitor = self.monitor(sort)
+                if key:
+                    monitor.key(key)
+                rows = [process(11, 'memory', 500, first_cpu), process(12, 'cpu', 100, 80)]
+                monitor.sampler.latest = dict(monitor.snapshot, time=2, cpu=30, processes=rows)
+                monitor.accept_snapshot()
+                self.assertEqual(monitor.view.selection().pid, expected)
+
+    def test_many_cores_fit_on_small_wide_layout(self):
+        monitor = self.monitor()
+        monitor.screen.height, monitor.screen.columns = 36, 111
+        monitor.draw()
+        shown = [call.args[2].split()[0] for call in monitor.screen.put.call_args_list
+                 if re.match(r'^C[0-9]', call.args[2])]
+        self.assertEqual(shown, [f'C{i}' for i in range(24)])
+        self.assertGreaterEqual(monitor.table_area[2], 16)
+
+    def test_minimum_size_uses_physical_columns_on_both_pages(self):
+        with patch.dict(os.environ, MACTOOLS_LANG='en'):
+            for columns, height in ((59, 18), (60, 17), (60, 18), (61, 18)):
+                for page in ('overview', 'processes'):
+                    with self.subTest(columns=columns, height=height, page=page):
+                        monitor = self.monitor()
+                        monitor.page = page
+                        monitor.screen.height, monitor.screen.columns = height, columns
+                        monitor.draw()
+                        labels = [c.args[2] for c in monitor.screen.put.call_args_list]
+                        fits = columns >= 60 and height >= 18
+                        self.assertEqual(any('Minimum terminal' in label for label in labels), not fits)
+                        self.assertEqual(monitor.table_area is not None, fits and page == 'processes')
+                        self.assertEqual(any('Network' in label for label in labels), fits and page == 'overview')
+
+    def test_navigation_reuses_rows_until_sort_filter_freeze_or_next_sample(self):
+        monitor = self.monitor()
+        with patch.object(monitor.view, 'update', wraps=monitor.view.update) as update:
+            for key in ('j', 'l', '?', '\x1b', '\t', '\t', 'n', '/', 'c'):
+                monitor.key(key)
+            update.assert_not_called()
+            monitor.key('\n')
+            self.assertEqual([row.pid for row in monitor.view.rows], [12])
+            monitor.key('\x1b')
+            monitor.key('m')
+            monitor.key(' ')
+            monitor.sampler.latest = dict(monitor.snapshot, time=2)
+            monitor.accept_snapshot()
+            self.assertEqual(update.call_count, 5)
+
+
+class TerminalPalette(unittest.TestCase):
+    def test_default_theme_groups_io_and_separates_cpu_gpu_and_memory(self):
+        from mactools_top_ui import theme_pairs
+        pairs = theme_pairs('terminal', 256, True)
+        self.assertEqual(pairs['text'], (-1, -1))
+        self.assertEqual(pairs['disk'], pairs['network'])
+        self.assertEqual(pairs['disk'], pairs['accent'])
+        metrics = {pairs[name] for name in ('cpu', 'gpu', 'memory', 'disk')}
+        self.assertEqual(len(metrics), 4)
+        self.assertNotIn(pairs['danger'], metrics)
+        self.assertNotEqual(pairs['rule'], pairs['muted'])
+        self.assertNotEqual(pairs['selected'][1], pairs['text'][1])
+
+    def test_basic_terminals_keep_auxiliary_text_and_selection_visible(self):
+        from mactools_top_ui import THEMES, theme_pairs
+        for theme in THEMES:
+            for defaults in (True, False):
+                with self.subTest(theme=theme, defaults=defaults):
+                    pairs = theme_pairs(theme, 8, defaults)
+                    for foreground, background in pairs.values():
+                        for color in (foreground, background):
+                            self.assertIn(color, range(-1 if defaults else 0, 8))
+                        if background != -1:
+                            self.assertNotEqual(foreground, background)
+
+
 class SamplingRules(unittest.TestCase):
     def test_modern_curses_uses_available_terminal_and_restores_environment(self):
         import curses
@@ -131,6 +224,8 @@ class SamplingRules(unittest.TestCase):
             sampler.record(snapshot)
         self.assertEqual(len(sampler.history['cpu']), 120)
         self.assertEqual(len(sampler.io_history['network']['en0'][0]), 120)
+        with patch('mactools_top.deque', side_effect=AssertionError('existing queues must be reused')):
+            sampler.record(snapshot)
         snapshot['network'] = {}
         sampler.record(snapshot)
         self.assertEqual(sampler.io_history['network'], {})
@@ -144,6 +239,30 @@ class SamplingRules(unittest.TestCase):
         self.assertEqual(value['frequency'], 450)
         self.assertIsNone(value['power'])
         self.assertIsNone(value['temperature'])
+        self.assertIsNone(GpuStream.parse({'gpu_active_ratio': True})['utilization'])
+        self.assertIsNone(GpuStream.parse({'gpu_power': 10**400})['power'])
+
+    def test_native_gpu_utilization_wins_and_macmon_fills_only_missing_metrics(self):
+        with patch('mactools_top.shutil.which', return_value=None):
+            stream = GpuStream(None, 2)
+        stream.latest = GpuStream.parse({'gpu_active_ratio': 0.88, 'gpu_power': 2.5,
+                                         'gpu_freq_mhz': 450, 'temp': {'gpu_temp_avg': 40}})
+        stream.updated = time.monotonic()
+        for utilization in (0, 11):
+            native = dict(source='IOKit', utilization=utilization)
+            data = stream.enrich(native)
+            self.assertEqual(data['utilization'], utilization)
+            self.assertEqual(data['source'], 'IOKit + macmon')
+            self.assertEqual((data['frequency'], data['power'], data['temperature']), (450, 2.5, 40))
+            self.assertNotIn('power', native)
+        data = stream.enrich(None)
+        self.assertEqual((data['utilization'], data['source']), (88, 'macmon'))
+        stream.latest = GpuStream.parse({'gpu_active_ratio': 0.88})
+        self.assertEqual(stream.enrich(native)['source'], 'IOKit')
+        stream.updated -= 10
+        self.assertEqual(stream.enrich(native)['utilization'], 11)
+        self.assertIsNone(stream.enrich(None)['utilization'])
+        self.assertEqual(stream.enrich(None)['source'], 'Unavailable')
 
     def test_gpu_child_stream_is_bounded_and_reaped_on_exit_or_bad_json(self):
         import threading
@@ -178,17 +297,34 @@ class SamplingRules(unittest.TestCase):
             path.parent.mkdir()
             path.write_text('{"interval": NaN, "theme": "nonsense", "page": "processes"}')
             self.assertEqual(load_settings(), {'page': 'processes'})
+            for value in (True, False, 10**400, float('inf'), -1, 0.49, 61, '2', None, 0.5, 2, 60):
+                with self.subTest(interval=value):
+                    path.write_text(json.dumps(dict(interval=value, page='overview', theme='light')))
+                    expected = dict(page='overview', theme='light')
+                    if type(value) in (int, float) and 0.5 <= value <= 60:
+                        expected['interval'] = value
+                    self.assertEqual(load_settings(), expected)
+
+    def test_cli_interval_overrides_valid_saved_setting(self):
+        import mactools_top as top
+        with patch.object(top, 'load_settings', return_value={'interval': 6}), \
+             patch.object(top, 'Sampler') as sampler, patch.object(top.sys, 'platform', 'darwin'):
+            sampler.return_value.error = 'end mock sampling'
+            with self.assertRaisesRegex(RuntimeError, 'end mock sampling'):
+                top.main(['--json', '--samples', '1', '--interval', '1.25', '--no-macmon'])
+            sampler.assert_called_once_with(1.25, False)
 
 
 class Terminal:
-    def __init__(self, *args, columns=160, rows=44, term='xterm-256color', language='en'):
+    def __init__(self, *args, columns=160, rows=44, term='xterm-256color', language='en', interval=0.5):
         self.directory = tempfile.TemporaryDirectory(prefix='mato-terminal-')
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
         self.before = termios.tcgetattr(self.slave)
         env = dict(os.environ, TERM=term, XDG_CONFIG_HOME=self.directory.name,
                    MACTOOLS_LANG=language, LC_ALL='en_US.UTF-8')
-        self.process = subprocess.Popen([str(ROOT / 'bin/mato'), '--no-macmon', '--interval', '0.5', *args],
+        flags = ['--interval', str(interval)] if interval is not None else []
+        self.process = subprocess.Popen([str(ROOT / 'bin/mato'), '--no-macmon', *flags, *args],
                                         stdin=self.slave, stdout=self.slave, stderr=self.slave, env=env)
         self.buffer = bytearray()
         self.closed = False
@@ -235,6 +371,38 @@ class Terminal:
 
 @unittest.skipUnless(sys.platform == 'darwin', 'real curses/macOS integration')
 class TerminalMonitor(unittest.TestCase):
+    def test_benchmark_records_sampling_options_and_memory_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'result.json'
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/benchmark_top.py'),
+                                     '--seconds', '2', '--interval', '1.5', '--theme', 'terminal',
+                                     '--no-macmon', '--output', str(output)],
+                                    text=True, capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(output.read_text())
+            self.assertEqual(report['theme'], 'terminal')
+            self.assertEqual(report['interval_seconds'], 1.5)
+            self.assertFalse(report['macmon_enabled'])
+            self.assertEqual(len(report['rss_mib_minute_averages']), 1)
+            self.assertGreater(report['rss_mib_minute_averages'][0], 0)
+
+    def test_minimum_terminal_shows_both_pages_without_a_resize(self):
+        terminal = self.terminal(columns=60, rows=18)
+        terminal.until('PID')
+        terminal.send('\t')
+        terminal.until('Network')
+        terminal.send('q')
+        self.assertEqual(terminal.wait(timeout=4), 0)
+
+    def test_default_interval_and_wide_layout(self):
+        terminal = self.terminal(interval=None)
+        terminal.until('2 s')
+        terminal.until('CPU / core')
+        terminal.send('q')
+        self.assertEqual(terminal.wait(), 0)
+        settings = json.loads((Path(terminal.directory.name) / 'mactools/top.json').read_text())
+        self.assertEqual(settings['interval'], 2)
+
     def test_kitty_refresh_preserves_unicode_borders_charts_and_numeric_values(self):
         terminal = Terminal(term='xterm-kitty')
         self.addCleanup(terminal.close)
@@ -256,6 +424,7 @@ class TerminalMonitor(unittest.TestCase):
         terminal.send('i')
         terminal.until('Refresh interval')
         terminal.until('600')
+        terminal.until('default 2000 ms')
         terminal.send('\x15nan\n')
         terminal.until('Interval must be')
         terminal.send('\x151250\n')

@@ -10,7 +10,7 @@ import time
 import unicodedata
 
 from mactools_runtime import text
-from mactools_top import THEMES, memory_size, size_text
+from mactools_top import DEFAULT_INTERVAL, THEMES, memory_size, size_text
 from mactools_top_native import signal_process
 
 
@@ -61,6 +61,15 @@ def percent(value):
     return '--' if value is None else f'{value:.0f}%'
 
 
+def gpu_title(gpu):
+    name = gpu.get('name')
+    return 'GPU' if not name or name == 'GPU' else 'GPU · ' + name
+
+
+def core_columns(panel_width):
+    return max(1, (panel_width - 2) // 14)
+
+
 def chart(values, columns, maximum=100):
     points = list(values)[-max(0, columns):]
     levels = '▁▂▃▄▅▆▇█'
@@ -88,53 +97,69 @@ def command_lines(value, columns):
     return lines
 
 
+def theme_pairs(theme, capacity, default_colors):
+    """Map UI roles to (foreground, background) without redefining terminal colors."""
+    # Approximate 玉绿, 丁香, 杏黄 and 天青 with the xterm color cube.
+    jade, lilac, apricot, sky = 115, 182, 222, 110
+    # Text, background, accent, positive, warning, danger, selection, muted, rule.
+    palettes = {
+        'terminal': (-1, -1, sky, jade, apricot, 210, 23, 248, 240),
+        'dark': (252, 234, 81, 114, 222, 203, 24, 248, 248),
+        'light': (234, 255, 25, 28, 94, 160, 153, 240, 240),
+        'nord': (254, 235, 110, 150, 222, 174, 60, 248, 248),
+        'gruvbox': (223, 235, 109, 142, 214, 167, 58, 248, 248),
+    }
+    fg, bg, accent, good, warning, danger, selection, muted, rule = palettes[theme]
+    if capacity < 256:
+        # Index arithmetic can turn muted text black on black on an 8-color terminal.
+        if theme != 'terminal':
+            fg, bg = (0, 7) if theme == 'light' else (7, 0)
+        accent, good, warning, danger, selection = 6, 2, 3, 1, 4
+        muted = rule = fg
+        lilac = 5
+    if fg == -1 and not default_colors:
+        fg, bg = 7, 0
+        if muted == -1:
+            muted = rule = fg
+    colors = dict(text=fg, accent=accent, good=good, warning=warning, danger=danger,
+                  muted=muted, rule=rule, cpu=accent, gpu=accent, memory=warning,
+                  disk=accent, network=accent)
+    if theme == 'terminal':
+        colors.update(cpu=good, gpu=lilac)
+    pairs = {name: (color, bg) for name, color in colors.items()}
+    selected_fg = 7 if capacity < 256 else (255 if theme == 'terminal' else fg)
+    pairs['selected'] = (selected_fg, selection)
+    return pairs
+
+
 class Screen:
     def __init__(self, window, theme):
         self.window, self.previous, self.size = window, {}, None
-        self.theme = None
-        self.colors = {}
         self.set_theme(theme)
 
     def set_theme(self, theme):
         self.theme, self.previous = theme, {}
-        palettes = {
-            'terminal': (-1, -1, 6, 2, 3, 1, 4),
-            'dark': (252, 234, 81, 114, 222, 203, 24),
-            'light': (234, 255, 25, 28, 94, 160, 153),
-            'nord': (254, 235, 110, 150, 222, 174, 60),
-            'gruvbox': (223, 235, 109, 142, 214, 167, 58),
-        }
-        fg, bg, accent, good, warning, danger, selection = palettes[theme]
-        category_colors = {
-            'terminal': (114, 183, 222, 75, 80),
-            'dark': (114, 183, 222, 75, 80),
-            'light': (28, 90, 94, 25, 30),
-            'nord': (150, 182, 222, 110, 116),
-            'gruvbox': (142, 175, 214, 109, 108),
-        }
-        self.base = 0
+        self.colors = {'selected': curses.A_REVERSE}
         if curses.has_colors():
             curses.start_color()
             try:
                 curses.use_default_colors()
+                default_colors = True
             except curses.error:
-                fg, bg = 7, 0
-            colors = [('text', fg, bg), ('accent', accent, bg), ('good', good, bg),
-                      ('warning', warning, bg), ('danger', danger, bg),
-                      ('selected', fg if theme != 'light' else 234, selection),
-                      ('muted', 248 if theme != 'light' else 240, bg)]
-            colors.extend((name, color, bg) for name, color in zip(
-                ('cpu', 'gpu', 'memory', 'disk', 'network'), category_colors[theme]))
-            for index, (name, foreground, background) in enumerate(colors, 1):
-                if curses.COLORS < 256:
-                    foreground = foreground % 8 if foreground >= 0 else foreground
-                    background = background % 8 if background >= 0 else background
+                default_colors = False
+            pairs = theme_pairs(theme, curses.COLORS, default_colors)
+            attributes = {}
+            for name, pair in pairs.items():
                 try:
-                    curses.init_pair(index, foreground, background)
-                    self.colors[name] = curses.color_pair(index)
+                    if pair not in attributes:
+                        index = len(attributes) + 1
+                        curses.init_pair(index, *pair)
+                        attributes[pair] = curses.color_pair(index)
+                    self.colors[name] = attributes[pair]
                 except curses.error:
-                    self.colors[name] = 0
-            self.base = self.colors['text']
+                    # Keep reverse-video selection if a terminal runs out of pairs.
+                    continue
+        self.base = self.colors.get('text', 0)
         self.window.bkgd(' ', self.base)
         self.window.erase()
 
@@ -160,19 +185,19 @@ class Screen:
     def box(self, y, x, height, columns, title, color='accent'):
         if height < 3 or columns < 5:
             return
-        self.put(y, x, '┌' + '─' * (columns - 2) + '┐', 'muted')
+        self.put(y, x, '╭' + '─' * (columns - 2) + '╮', 'rule')
         self.put(y, x + 2, ' ' + title + ' ', color, True, columns - 5)
         for row in range(y + 1, y + height - 1):
-            self.put(row, x, '│', 'muted')
-            self.put(row, x + columns - 1, '│', 'muted')
-        self.put(y + height - 1, x, '└' + '─' * (columns - 2) + '┘', 'muted')
+            self.put(row, x, '│', 'rule')
+            self.put(row, x + columns - 1, '│', 'rule')
+        self.put(y + height - 1, x, '╰' + '─' * (columns - 2) + '╯', 'rule')
 
     def bar(self, y, x, columns, value, color='good'):
         if columns < 1:
             return
         amount = round(columns * max(0, min(100, value or 0)) / 100)
         self.put(y, x, '━' * amount, color)
-        self.put(y, x + amount, '─' * (columns - amount), 'muted')
+        self.put(y, x + amount, '─' * (columns - amount), 'rule')
 
     def flush(self, cursor=None):
         for row, line in self.lines.items():
@@ -203,6 +228,7 @@ class Monitor:
         self.window, self.sampler, self.view, self.args = window, sampler, view, args
         self.screen, self.page = Screen(window, args.theme), page
         self.snapshot, self.last_sample = None, None
+        self.initial_cpu_sort = view.sort == 'cpu'
         self.net, self.disk, self.volume = args.interface, args.disk, None
         self.modal, self.input, self.fields = None, '', []
         self.field = 0
@@ -225,6 +251,11 @@ class Monitor:
             return
         self.snapshot, self.last_sample = snapshot, snapshot['time']
         self.sampler.record(snapshot)
+        # The first sample has no process CPU deltas. Avoid following an arbitrary PID.
+        if self.initial_cpu_sort and len(self.sampler.history['cpu']) > 1:
+            self.initial_cpu_sort = False
+            if self.view.sort == 'cpu' and not self.view.frozen:
+                self.view.selected = None
         self.view.update(snapshot['processes'])
         networks = snapshot['network']
         if self.net is None and networks:
@@ -239,36 +270,49 @@ class Monitor:
 
     def cpu_panel(self, y, x, h, w):
         s, snap = self.screen, self.snapshot
-        s.box(y, x, h, w, 'CPU · ' + snap['brand'], 'cpu')
-        s.put(y + 1, x + 2, percent(snap['cpu']), 'cpu', True)
-        s.bar(y + 1, x + 10, max(1, w - 45), snap['cpu'], 'cpu')
-        s.put(y + 1, x + w - 31, 'Load ' + ' '.join(f'{v:.2f}' for v in snap['load']), 'muted')
         cores = snap['cores']
-        if h >= 6:
-            columns = max(1, min(len(cores), (w - 4) // 24))
-            cell = (w - 4) // columns
-            for index, value in enumerate(cores[:columns * max(1, h - 5)]):
+        capacity = core_columns(w) * (h - 4)
+        title = 'CPU · ' + snap['brand']
+        if h >= 6 and len(cores) > capacity:
+            title += f' · {capacity}/{len(cores)}'
+        s.box(y, x, h, w, title, 'cpu')
+        s.put(y + 1, x + 2, percent(snap['cpu']), 'cpu', True)
+        load = 'Load  ' + '  '.join(f'{v:.2f}' for v in snap['load'])
+        s.bar(y + 1, x + 8, w - len(load) - 13, snap['cpu'], 'cpu')
+        s.put(y + 1, x + w - len(load) - 2, load, 'muted')
+        if h >= 6 and cores:
+            rows = h - 4
+            columns = min(core_columns(w), math.ceil(len(cores) / rows))
+            cell = (w - 2) // columns
+            for index, value in enumerate(cores[:columns * rows]):
                 cy, cx = y + 2 + index // columns, x + 2 + (index % columns) * cell
-                s.put(cy, cx, f'C{index:<2} {percent(value):>4}', 'text')
-                s.bar(cy, cx + 10, max(1, cell - 12), value, 'cpu')
+                s.put(cy, cx, f'C{index:<2} {percent(value):>4}')
+                s.bar(cy, cx + 9, cell - 11, value, 'cpu')
         s.put(y + h - 2, x + 2, chart(self.sampler.history['cpu'], w - 4), 'cpu')
 
     def gpu_panel(self, y, x, h, w):
         gpu = self.snapshot['gpu'] or {}
         s = self.screen
-        s.box(y, x, h, w, 'GPU · ' + gpu.get('name', 'GPU'), 'gpu')
-        s.put(y + 1, x + 2, percent(gpu.get('utilization')), 'gpu', True)
-        if w >= 75:
-            s.bar(y + 1, x + 10, w - 62, gpu.get('utilization'), 'gpu')
-        frequency = '--' if gpu.get('frequency') is None else f"{gpu['frequency']:.0f}MHz"
-        power = '--' if gpu.get('power') is None else f"{gpu['power']:.2f}W"
-        temp = '--' if gpu.get('temperature') is None else f"{gpu['temperature']:.0f}°C"
-        s.put(y + 1, x + max(10, w - 48), f'{frequency}   {power}   {temp}', 'muted')
+        s.box(y, x, h, w, gpu_title(gpu), 'gpu')
+        usage = gpu.get('utilization')
+        s.put(y + 1, x + 2, percent(usage), 'gpu', True)
+        s.bar(y + 1, x + 8, w - 10, usage, 'gpu')
+        metrics = []
+        for key, unit, digits in [('frequency', 'MHz', 0), ('power', 'W', 2), ('temperature', '°C', 0)]:
+            if gpu.get(key) is not None:
+                metrics.append(f'{gpu[key]:.{digits}f} {unit}')
+        detail = '   '.join(metrics) or text('安装 macmon 可查看频率、功耗和温度',
+                                           'Clocks, power and temp require macmon')
+        s.put(y + 2, x + 2, gpu.get('note') or detail, 'muted', limit=w - 4)
         if h >= 5:
-            s.put(y + 2, x + 2, chart(self.sampler.history['gpu'], w - 4), 'gpu')
-        note = gpu.get('note') or text('频率/功耗/温度：已安装 macmon 时补充',
-                                      'Frequency/power/temperature: optional macmon')
-        s.put(y + h - 2, x + 2, note, 'muted', limit=w - 4)
+            history = self.sampler.history['gpu']
+            s.put(y + h - 2, x + 2, chart(history, w - 4), 'gpu')
+            if h >= 7:
+                samples = [v for v in list(history)[-(w - 4):] if v is not None]
+                if samples:
+                    stats = text('平均 ', 'Avg ') + percent(sum(samples) / len(samples))
+                    stats += text('    峰值 ', '    Peak ') + percent(max(samples))
+                    s.put(y + h - 3, x + 2, stats, limit=w - 4)
 
     def memory_panel(self, y, x, h, w):
         s, mem = self.screen, self.snapshot['memory']
@@ -280,10 +324,18 @@ class Monitor:
         s.put(y + 1, x + 2, f"{size_text(mem['used'])} / {size_text(mem['total'])}  {used:.0f}%", 'memory', True, w - 4)
         s.bar(y + 2, x + 2, w - 4, used, 'memory')
         if h >= 7:
-            s.put(y + 3, x + 2, text('可用 ', 'Available ') + size_text(mem['available']), limit=w - 4)
-            s.put(y + 4, x + 2, text('压缩 ', 'Compressed ') + size_text(mem['compressed']), limit=w - 4)
-            s.put(y + 5, x + 2, f"Swap {size_text(mem['swap_used'])} / {size_text(mem['swap_total'])}", 'muted', limit=w - 4)
-        s.put(y + h - 2, x + 2, chart(self.sampler.history['memory'], w - 4), 'memory')
+            details = [(text('可用', 'Available'), size_text(mem['available'])),
+                       (text('压缩', 'Compressed'), size_text(mem['compressed'])),
+                       ('Swap', f"{size_text(mem['swap_used'])} / {size_text(mem['swap_total'])}")]
+            for row, (label, value) in enumerate(details, 3):
+                s.put(y + row, x + 2, label, 'muted')
+                s.put(y + row, x + w - 2 - len(value), value)
+            if h >= 10:
+                swap = 100 * mem['swap_used'] / mem['swap_total'] if mem['swap_total'] else 0
+                s.bar(y + 6, x + 2, w - 4, swap, 'memory')
+                s.put(y + h - 3, x + 2, text('内存趋势', 'RAM history'), 'muted')
+        if h != 7:
+            s.put(y + h - 2, x + 2, chart(self.sampler.history['memory'], w - 4), 'memory')
 
     def disk_panel(self, y, x, h, w):
         s = self.screen
@@ -297,14 +349,26 @@ class Monitor:
         else:
             s.put(y + 1, x + 2, text('容量不可用', 'Capacity unavailable'), 'warning')
         rates = self.snapshot['disks'].get(self.disk, {})
-        if h >= 6:
-            s.put(y + 3, x + 2, text('读 ', 'R ') + size_text(rates.get('read')) + '/s   ' +
-                  text('写 ', 'W ') + size_text(rates.get('write')) + '/s', limit=w - 4)
         histories = self.sampler.io_history['disks'].get(self.disk)
-        if histories:
-            maximum = max([1] + [v for history in histories for v in history if v is not None])
-            s.put(y + h - 2, x + 2, chart(histories[0], (w - 5) // 2, maximum) + ' ' +
-                  chart(histories[1], (w - 5) // 2, maximum), 'disk')
+        self.io_rates(y, x, h, w, rates, histories, (text('读', 'Read'), text('写', 'Write')), 'disk')
+
+    def io_rates(self, y, x, h, w, rates, histories, labels, color):
+        s = self.screen
+        values = [size_text(rates.get(key)) + '/s' for key in ('read', 'write')]
+        maximum = max((v for history in histories or () for v in history if v is not None), default=1)
+        if h >= 8:
+            for i, label in enumerate(labels):
+                row = y + 3 + i * ((h - 4) // 2)
+                s.put(row, x + 2, label, 'muted')
+                s.put(row, x + w - 2 - len(values[i]), values[i], color, True)
+                if histories:
+                    s.put(row + 1, x + 2, chart(histories[i], w - 4, maximum), color)
+        else:
+            if h >= 6:
+                s.put(y + 3, x + 2, '   '.join(f'{k} {v}' for k, v in zip(labels, values)), limit=w - 4)
+            if histories:
+                plots = [chart(series, (w - 5) // 2, maximum) for series in histories]
+                s.put(y + h - 2, x + 2, ' '.join(plots), color)
 
     def net_panel(self, y, x, h, w):
         s = self.screen
@@ -313,19 +377,24 @@ class Monitor:
         if item is None:
             s.put(y + 1, x + 2, text('网卡不可用；n 切换', 'Unavailable; n to switch'), 'warning', limit=w - 4)
             return
-        s.put(y + 1, x + 2, '↓ ' + size_text(item['read']) + '/s   ↑ ' + size_text(item['write']) + '/s', 'network', True, w - 4)
-        if h >= 6:
-            s.put(y + 2, x + 2, text('累计 ↓ ', 'Total ↓ ') + size_text(item['received']), 'muted', limit=w - 4)
-            s.put(y + 3, x + 2, '     ↑ ' + size_text(item['sent']), 'muted', limit=w - 4)
         histories = self.sampler.io_history['network'].get(self.net)
-        if histories:
-            maximum = max([1] + [v for history in histories for v in history if v is not None])
-            s.put(y + h - 2, x + 2, chart(histories[0], w - 4, maximum), 'network')
+        if h >= 8:
+            totals = '↓ ' + size_text(item['received']) + '   ↑ ' + size_text(item['sent'])
+            s.put(y + 1, x + 2, text('累计 ', 'Total ') + totals, limit=w - 4)
+            self.io_rates(y, x, h, w, item, histories, (text('下载', 'Download'), text('上传', 'Upload')), 'network')
+        else:
+            s.put(y + 1, x + 2, '↓ ' + size_text(item['read']) + '/s   ↑ ' + size_text(item['write']) + '/s', 'network', True, w - 4)
+            if h >= 6:
+                s.put(y + 2, x + 2, text('累计 ↓ ', 'Total ↓ ') + size_text(item['received']), 'muted', limit=w - 4)
+                s.put(y + 3, x + 2, '     ↑ ' + size_text(item['sent']), 'muted', limit=w - 4)
+            if histories:
+                maximum = max((v for v in histories[0] if v is not None), default=1)
+                s.put(y + h - 2, x + 2, chart(histories[0], w - 4, maximum), 'network')
 
     def process_panel(self, y, x, h, w):
         s, view = self.screen, self.view
         title = text('进程', 'Processes') + f" · {len(view.rows)}/{len(self.snapshot['processes'])}"
-        title += ' · ' + view.sort + (' ↓' if view.descending else ' ↑')
+        title += ' · ' + {'cpu': 'CPU', 'memory': 'RSS', 'name': text('名称', 'Name'), 'pid': 'PID'}[view.sort] + (' ↓' if view.descending else ' ↑')
         if view.frozen:
             title += text(' · 固定顺序', ' · order held')
         s.box(y, x, h, w, title)
@@ -343,11 +412,20 @@ class Monitor:
               'accent' if filters else 'muted', limit=w - 4)
         content = w - 4
         extended = content >= 73
-        name_width = max(8, content - (47 if extended else 30))
+        # Keep the active metrics next to the name, even on ultrawide screens.
+        show_cpu_bar = content >= 100
+        reserved = (47 if extended else 28) + (20 if show_cpu_bar else 0)
+        name_width = min(40, content - reserved)
+        cpu_x = x + 2 + 10 + name_width
         header = f"{'PID':>7}  {fit(text('名称', 'Name'), name_width, True)} {'CPU%':>6} {'RSS':>10}"
         if extended:
-            header += f" {'Threads':>7} {'User':<9}"
+            header += text('     线程  用户', '  Threads  User')
         s.put(y + 2, x + 2, header, 'muted', True, content)
+        if show_cpu_bar:
+            s.put(y + 2, x + 2 + content - 15, text('单核 CPU', 'CPU / core'), 'muted', True)
+        if view.sort in ('cpu', 'memory'):
+            pos = cpu_x if view.sort == 'cpu' else cpu_x + 7
+            s.put(y + 2, pos, '  CPU%' if view.sort == 'cpu' else '       RSS', view.sort, True)
         visible = max(0, h - 4)
         index = next((i for i, p in enumerate(view.rows) if p.identity == view.selected), 0)
         self.offset = max(0, min(self.offset, len(view.rows) - visible))
@@ -361,11 +439,15 @@ class Monitor:
         for offset, process in enumerate(view.rows[self.offset:self.offset + visible]):
             row = f'{process.pid:>7}  {fit(process.name, name_width, True)} {process.cpu:>6.1f} {size_text(process.rss):>10}'
             if extended:
-                row += f' {process.threads:>7} {fit(process.user, 9)}'
+                row += f'  {process.threads:>7}  {fit(process.user, 12)}'
             selected = process.identity == view.selected
             s.put(y + 3 + offset, x + 2, fit(row, content, True), 'selected' if selected else 'text', selected, content)
+            if show_cpu_bar:
+                amount = min(14, round(process.cpu * 14 / 100))
+                s.put(y + 3 + offset, x + 2 + content - 15, '━' * amount,
+                      'selected' if selected else 'cpu')
             if not selected:
-                cpu_x = x + 2 + 9 + name_width + 1
+                s.put(y + 3 + offset, x + 2, f'{process.pid:>7}', 'muted')
                 if process.cpu >= 20:
                     s.put(y + 3 + offset, cpu_x, f'{process.cpu:>6.1f}', 'cpu', limit=6)
                 if process.rss >= 512 * 1024**2:
@@ -376,43 +458,54 @@ class Monitor:
         s.begin()
         h, w = s.height, s.columns - 1
         s.put(0, 1, 'ma top', 'accent', True)
-        milliseconds = f'{round(self.sampler.interval * 1000)} ms'
-        control_width = len(milliseconds) + 8
+        interval_label = f'{self.sampler.interval:g} s'
+        control_width = len(interval_label) + 8
         control_x = max(1, w - control_width)
         clock_x = control_x - 11
-        s.put(0, 10, s.theme, 'muted', limit=max(0, clock_x - 12))
+        s.put(0, 10, text('系统监控', 'System monitor'), 'muted', limit=max(0, clock_x - 12))
         if clock_x >= 20:
             s.put(0, clock_x, time.strftime('%H:%M:%S'), 'muted')
         s.put(0, control_x, '[-]', 'accent', True)
-        s.put(0, control_x + 4, milliseconds, 'text', True)
+        s.put(0, control_x + 4, interval_label, 'text', True)
         s.put(0, control_x + control_width - 3, '[+]', 'accent', True)
         self.interval_controls = {
             'minus': (control_x, control_x + 3),
-            'value': (control_x + 4, control_x + 4 + len(milliseconds)),
+            'value': (control_x + 4, control_x + 4 + len(interval_label)),
             'plus': (control_x + control_width - 3, control_x + control_width),
         }
         self.table_area = None
-        if w < 60 or h < 18:
+        wide = w >= 110 and h >= 36
+        if s.columns < 60 or h < 18:
             s.put(3, 2, text('窗口至少需要 60 列 × 18 行', 'Minimum terminal: 60 columns × 18 rows'), 'warning')
             s.put(5, 2, text('放大窗口；q 退出', 'Enlarge the window; q quits'))
         elif not self.snapshot:
             s.put(3, 2, text('正在读取系统指标…', 'Reading system metrics…'), 'accent')
-        elif w >= 110 and h >= 36:
-            self.cpu_panel(2, 0, 8, w)
-            self.gpu_panel(10, 0, 5, w)
-            lower = h - 18
-            left = max(34, min(46, w // 3))
-            mh, dh = max(6, lower // 3), max(6, lower // 3)
-            self.memory_panel(15, 0, mh, left)
-            self.disk_panel(15 + mh, 0, dh, left)
-            self.net_panel(15 + mh + dh, 0, lower - mh - dh, left)
-            self.process_panel(15, left + 1, lower, w - left - 1)
+        elif wide:
+            cpu_width = (w - 1) * 3 // 5
+            # Leave five rows for the header/footer and at least 20 for RAM and both I/O panels.
+            core_rows = math.ceil(len(self.snapshot['cores']) / core_columns(cpu_width))
+            top = min(h - 5 - 20, max(7, core_rows + 4))
+            self.cpu_panel(2, 0, top, cpu_width)
+            self.gpu_panel(2, cpu_width + 1, top, w - cpu_width - 1)
+            start = 2 + top
+            lower = h - start - 3
+            left = max(35, min(48, w // 3))
+            mh = max(8, lower // 3)
+            dh = (lower - mh) // 2
+            self.memory_panel(start, 0, mh, left)
+            self.disk_panel(start + mh, 0, dh, left)
+            self.net_panel(start + mh + dh, 0, lower - mh - dh, left)
+            self.process_panel(start, left + 1, lower, w - left - 1)
         elif self.page == 'processes':
             memory = self.snapshot['memory']
-            summary = 'CPU ' + percent(self.snapshot['cpu']) + '  GPU ' + percent((self.snapshot['gpu'] or {}).get('utilization'))
+            summary = [('cpu', 'CPU ' + percent(self.snapshot['cpu'])),
+                       ('gpu', 'GPU ' + percent((self.snapshot['gpu'] or {}).get('utilization')))]
             if memory:
-                summary += '  RAM ' + size_text(memory['used']) + '/' + size_text(memory['total'])
-            s.put(2, 1, summary, 'accent')
+                summary.append(('memory', 'RAM ' + size_text(memory['used']) + '/' + size_text(memory['total'])))
+            pos = 1
+            for color, label in summary:
+                s.put(2, pos, label, color)
+                pos += width(label) + 2
             self.process_panel(4, 0, h - 7, w)
         else:
             if h < 28:
@@ -422,14 +515,14 @@ class Monitor:
                 disk = self.snapshot['disks'].get(self.disk, {})
                 volume = next((v for v in self.snapshot['volumes'] if v['mount'] == self.volume), {})
                 summaries = [
-                    ('CPU · ' + self.snapshot['brand'], percent(self.snapshot['cpu'])),
-                    ('GPU · ' + gpu.get('name', 'GPU'), percent(gpu.get('utilization'))),
-                    (text('内存', 'Memory'), size_text(memory.get('used')) + ' / ' + size_text(memory.get('total'))),
-                    (text('磁盘 ', 'Disk ') + (self.disk or '--'), size_text(volume.get('used')) + '/' + size_text(volume.get('total')) +
+                    ('cpu', 'CPU · ' + self.snapshot['brand'], percent(self.snapshot['cpu'])),
+                    ('gpu', gpu_title(gpu), percent(gpu.get('utilization'))),
+                    ('memory', text('内存', 'Memory'), size_text(memory.get('used')) + ' / ' + size_text(memory.get('total'))),
+                    ('disk', text('磁盘 ', 'Disk ') + (self.disk or '--'), size_text(volume.get('used')) + '/' + size_text(volume.get('total')) +
                      '  R ' + size_text(disk.get('read')) + '/s W ' + size_text(disk.get('write')) + '/s'),
-                    (text('网络 ', 'Network ') + (self.net or '--'), '↓ ' + size_text(net.get('read')) + '/s ↑ ' + size_text(net.get('write')) + '/s')]
-                for index, (title, value) in enumerate(summaries):
-                    s.put(2 + index * 2, 2, title, 'accent', True)
+                    ('network', text('网络 ', 'Network ') + (self.net or '--'), '↓ ' + size_text(net.get('read')) + '/s ↑ ' + size_text(net.get('write')) + '/s')]
+                for index, (color, title, value) in enumerate(summaries):
+                    s.put(2 + index * 2, 2, title, color, True)
                     s.put(3 + index * 2, 4, value, limit=w - 6)
                 s.put(13, 2, text('n 网卡 · d 磁盘 · v 容量卷 · Tab 进程', 'n interface · d disk · v volume · Tab processes'), 'muted')
             elif h >= 32:
@@ -454,11 +547,20 @@ class Monitor:
         if not status and self.snapshot:
             stale = time.monotonic() - self.snapshot['time']
             status = (text('数据已过期 ', 'Stale data ') + f'{stale:.0f}s') if stale > max(5, self.sampler.interval * 3) else (
-                text('采集 ', 'Sample ') + f"{self.snapshot['sample_ms']:.1f}ms · RSS · " +
-                text('Tab 切换概览/进程', 'Tab overview/processes'))
+                text('采集 ', 'Sample ') + f"{self.snapshot['sample_ms']:.1f} ms  ·  " +
+                (text('进程内存为 RSS', 'Process memory is RSS') if wide else text('Tab 切换概览/进程', 'Tab overview/processes')))
         s.put(h - 3, 1, status or '', 'warning' if self.sampler.error else 'muted')
-        s.put(h - 2, 1, text('/ 搜索  f 过滤  m 内存  c CPU  k 结束  t 主题  ? 帮助  q 退出',
-                            '/ search  f filter  m memory  c CPU  k end  t theme  ? help  q quit'), 'accent')
+        actions = [('/', '搜索', 'Search'), ('f', '过滤', 'Filter'), ('m', '内存', 'RSS'), ('c', 'CPU', 'CPU'),
+                   ('k', '结束', 'End'), ('t', '主题', 'Theme'), ('?', '帮助', 'Help'), ('q', '退出', 'Quit')]
+        if wide:
+            actions.insert(4, ('Enter', '详情', 'Details'))
+            actions.insert(6, ('i', '刷新间隔', 'Interval'))
+        pos = 1
+        for key, zh, en in actions:
+            label = text(zh, en)
+            s.put(h - 2, pos, key, 'accent', True)
+            s.put(h - 2, pos + len(key) + 1, label)
+            pos += len(key) + width(label) + (4 if wide else 2)
         cursor = self.draw_modal() if self.modal else None
         s.flush(cursor)
 
@@ -477,7 +579,9 @@ class Monitor:
             y, x, h, w = self.modal_rows(text('刷新间隔', 'Refresh interval'), 9)
             value = fit(self.input, w - 16)
             s.put(y + 2, x + 3, text('毫秒：', 'ms: ') + value, 'accent')
-            s.put(y + 4, x + 3, text('范围 500–60000 ms；默认 1000 ms', 'Range 500–60000 ms; default 1000 ms'), 'muted', limit=w - 6)
+            default_ms = DEFAULT_INTERVAL * 1000
+            s.put(y + 4, x + 3, text(f'范围 500–60000 ms，默认 {default_ms} ms',
+                                     f'Range 500–60000 ms, default {default_ms} ms'), 'muted', limit=w - 6)
             s.put(y + 6, x + 3, text('Enter 应用 · Esc 取消', 'Enter applies · Esc cancels'), 'muted')
             return (y + 2, min(x + w - 2, x + 3 + width(text('毫秒：', 'ms: ')) + width(value)))
         if self.modal == 'search':
@@ -650,6 +754,9 @@ class Monitor:
         if key == '\x03':
             self.quitting = True
             return
+        # A user action takes precedence over the initial automatic CPU selection.
+        self.initial_cpu_sort = False
+        previous_criteria = self.view.criteria()
         if self.modal:
             self.modal_key(key)
         elif key == 'q':
@@ -720,7 +827,7 @@ class Monitor:
                         self.view.selected = self.view.rows[index].identity
             except curses.error:
                 pass
-        if self.snapshot:
+        if self.snapshot and self.view.criteria() != previous_criteria:
             self.view.update(self.snapshot['processes'])
 
     def run(self):

@@ -18,6 +18,7 @@ from mactools_runtime import config_dir, save_json, text
 from mactools_top_native import MacCollector
 
 
+DEFAULT_INTERVAL = 2
 THEMES = ('terminal', 'dark', 'light', 'nord', 'gruvbox')
 
 
@@ -50,6 +51,10 @@ class ProcessView:
         self.sort, self.descending, self.frozen = sort, True, False
         self.selected, self.order = None, []
         self.rows = []
+
+    def criteria(self):
+        return (self.search, self.minimum, self.maximum, self.user,
+                self.sort, self.descending, self.frozen)
 
     def update(self, processes):
         query, user = self.search.casefold(), self.user.casefold()
@@ -100,7 +105,9 @@ def load_settings():
     if settings.get('theme') in THEMES:
         result['theme'] = settings['theme']
     interval = settings.get('interval')
-    if isinstance(interval, (int, float)) and math.isfinite(interval) and 0.5 <= interval <= 60:
+    # Range comparison rejects NaN and infinities without converting huge
+    # JSON integers to floats. A JSON boolean is not an interval.
+    if type(interval) in (int, float) and 0.5 <= interval <= 60:
         result['interval'] = interval
     if settings.get('page') in ('overview', 'processes'):
         result['page'] = settings['page']
@@ -149,8 +156,8 @@ class GpuStream:
 
     @staticmethod
     def parse(value):
-        def number(value, minimum=0, maximum=float('inf')):
-            return value if isinstance(value, (int, float)) and math.isfinite(value) and minimum <= value <= maximum else None
+        def number(value, minimum=0, maximum=sys.float_info.max):
+            return value if type(value) in (int, float) and minimum <= value <= maximum else None
         if not isinstance(value, dict):
             raise ValueError('macmon expected a JSON object')
         utilization = number(value.get('gpu_active_ratio'), maximum=1)
@@ -165,11 +172,14 @@ class GpuStream:
     def enrich(self, gpu):
         result = dict(gpu or dict(name='GPU', utilization=None, frequency=None,
                                   power=None, temperature=None, source='Unavailable'))
-        if self.latest and time.monotonic() - self.updated < max(5, self.interval * 3):
-            for key, value in self.latest.items():
-                if value is not None:
-                    result[key] = value
-            result['source'] = 'IOKit + macmon'
+        latest = self.latest
+        if latest and time.monotonic() - self.updated < max(5, self.interval * 3):
+            supplemental = {key: value for key, value in latest.items()
+                            if value is not None and result.get(key) is None}
+            if supplemental:
+                native = any(result.get(key) is not None for key in latest)
+                result.update(supplemental)
+                result['source'] = 'IOKit + macmon' if native else 'macmon'
         result['note'] = self.error
         return result
 
@@ -192,7 +202,7 @@ class GpuStream:
 
 
 class Sampler:
-    def __init__(self, interval=1, gpu=True):
+    def __init__(self, interval=DEFAULT_INTERVAL, gpu=True):
         self.interval, self.use_gpu = interval, gpu
         self.stop, self.changed = threading.Event(), threading.Event()
         self.wake = threading.Event()
@@ -271,12 +281,15 @@ class Sampler:
         self.history['gpu'].append((snapshot['gpu'] or {}).get('utilization'))
         memory = snapshot['memory']
         self.history['memory'].append(100 * memory['used'] / memory['total'] if memory else None)
-        for group in self.io_history:
-            self.io_history[group] = {name: self.io_history[group].get(name, (deque(maxlen=120), deque(maxlen=120)))
-                                      for name in snapshot[group]}
+        for group, histories in self.io_history.items():
+            for name in histories.keys() - snapshot[group].keys():
+                del histories[name]
             for name, item in snapshot[group].items():
-                self.io_history[group][name][0].append(item['read'])
-                self.io_history[group][name][1].append(item['write'])
+                if name not in histories:
+                    histories[name] = (deque(maxlen=120), deque(maxlen=120))
+                read, write = histories[name]
+                read.append(item['read'])
+                write.append(item['write'])
 
     def close(self):
         self.stop.set()
@@ -294,7 +307,8 @@ def main(argv=None):
     parser.add_argument('--max-memory', help='500MiB / 1GiB')
     parser.add_argument('--user', default='')
     parser.add_argument('--theme', choices=THEMES)
-    parser.add_argument('--interval', type=float, help=text('采样秒数，0.5–60，默认 1', 'Sample seconds, 0.5–60, default 1'))
+    parser.add_argument('--interval', type=float, help=text(
+        f'采样秒数，0.5–60，默认 {DEFAULT_INTERVAL}', f'Sample seconds, 0.5–60, default {DEFAULT_INTERVAL}'))
     parser.add_argument('--interface', help=text('网卡，如 en0、utun4', 'Interface, e.g. en0, utun4'))
     parser.add_argument('--disk', help=text('物理磁盘，如 disk0', 'Physical disk, e.g. disk0'))
     parser.add_argument('--no-macmon', action='store_true', help=text('仅使用原生 GPU 利用率', 'Use native GPU utilization only'))
@@ -303,7 +317,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     settings = load_settings()
     args.theme = args.theme or settings.get('theme', 'terminal')
-    args.interval = args.interval if args.interval is not None else settings.get('interval', 1)
+    args.interval = args.interval if args.interval is not None else settings.get('interval', DEFAULT_INTERVAL)
     if not math.isfinite(args.interval) or not 0.5 <= args.interval <= 60:
         parser.error(text('--interval 必须在 0.5–60 秒之间', '--interval must be between 0.5 and 60 seconds'))
     if args.samples < 0 or (args.samples and not args.json):
