@@ -222,6 +222,14 @@ def _cask_owners(selected, timeout):
     return owners
 
 
+@dataclass(frozen=True)
+class Leftover:
+    app: str
+    path: str
+    personal: bool
+    selected: bool
+
+
 class AppUninstallPlan:
     """A private snapshot of exact app bundles and chosen Mole leftovers."""
     def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120):
@@ -272,7 +280,7 @@ class AppUninstallPlan:
             argv.append('0' if clean_leftovers else '1')
         budget = timeout if timeout is not None else self.scan_timeout
         try:
-            status = run_engine(argv, _environment(), budget, interactive=mode != 'preview')
+            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply')
         except subprocess.TimeoutExpired as error:
             self.reviewed = False
             if mode != 'preview':
@@ -289,7 +297,7 @@ class AppUninstallPlan:
 
     def preview(self):
         self.reviewed = False
-        (self.path / 'details.bin.candidates').unlink(missing_ok=True)
+        self.leftovers = {}
         self.cask_names = set()
         self.cask_identities = set()
         self._owners = _cask_owners(self.apps, self.timeout)
@@ -300,17 +308,30 @@ class AppUninstallPlan:
             os.fsencode(value) + b'\0' for path, owner in self._owners.items()
             for value in (path,) + owner))
         self._run('preview')
+
+        options = (self.path / 'details.bin.options').read_bytes().split(b'\0')
+        if options.pop() or len(options) != 2 * len(self.apps):
+            raise ValueError('Incomplete leftover options.')
+        approved = self._approved_identities()
+        for i, app in enumerate(self.apps):
+            for personal in (False, True):
+                if personal and self.data_mode == '0':
+                    continue
+                for raw in options[2 * i + int(personal)].split(b'\n'):
+                    if raw:
+                        path = os.fsdecode(raw)
+                        self.leftovers.setdefault(path, Leftover(Path(app.path).stem, path, personal, raw in approved))
         self._finish_preview()
 
-    @property
-    def can_choose_data(self):
-        return self.reviewed and (self.path / 'details.bin.candidates').is_file()
-
-    def choose_data(self):
-        if not self.can_choose_data:
-            raise ValueError('No personal data available for review.')
+    def choose_leftovers(self, paths):
+        if not self.reviewed:
+            raise ValueError('Preview required before selection.')
         self.reviewed = False
+        paths = set(paths)
+        if not paths.issubset(self.leftovers):
+            raise ValueError('Invalid leftover selection.')
         previous = self._approved_identities()
+        (self.path / 'details.bin.selected').write_bytes(b''.join(os.fsencode(p) + b'\0' for p in paths))
         self._run('choose', timeout=600)
         # Editing the selection must not silently approve a replacement of
         # an app or a path already included in the first preview.

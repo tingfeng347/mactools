@@ -185,6 +185,8 @@ class AppIdentity(unittest.TestCase):
             destination.mkdir()
             (destination / 'mactools-apps.sh').write_text(
                 'sleep 0.1\n'
+                'printf "\\0\\0" > "$3.options"\n'
+                'printf "%s\\0" /tmp/fixture.app /tmp parent target tree > "$4"\n'
                 'printf "%s\\0" "fixture|/tmp/fixture.app|bundle|0||||false|false|false||" > "$3"\n')
 
         def launch(argv, env, timeout, interactive=False):
@@ -479,20 +481,20 @@ ma_apps_main "$@"
         self.assertFalse(own.exists(), self.output)
         self.assertTrue(unrelated.exists(), self.output)
 
-    def choose(self, plan, selection):
-        # Only replace the terminal menu. Mole maps the indices back to paths
-        # and rebuilds the real removal records and identity ledger.
-        script = plan.path / 'engine/mactools-apps.sh'
-        menu = '''paginated_multi_select() {
-    [[ "$2" == "~/Library/Application Support/MyTool" ]] || return 1
-    [[ "$3" == "~/Library/Preferences/net.mactools.fixture.plist" ]] || return 1
-    [[ "$MOLE_PRESELECTED_INDICES" == 1 ]] || return 1
-    MOLE_SELECTION_RESULT="$MA_TEST_SELECTION"
-}
-'''
-        script.write_text(script.read_text().replace('ma_apps_main "$@"', menu + 'ma_apps_main "$@"'))
-        with patch.dict(os.environ, MA_TEST_SELECTION=selection):
-            plan.choose_data()
+    def test_menu_can_keep_cache_and_remove_only_logs_with_keep_data(self):
+        path = self.app('MyTool')
+        cache = self.file('Library/Caches/net.mactools.fixture/data')
+        log = self.file('Library/Logs/net.mactools.fixture/main.log')
+        pref = self.file('Library/Preferences/net.mactools.fixture.plist')
+        plan = self.plan(path, with_data=False)
+        plan.preview()
+        self.assertEqual(set(plan.leftovers), {str(cache.parent), str(log.parent)})
+        self.assertTrue(all(item.selected for item in plan.leftovers.values()))
+        plan.choose_leftovers([str(log.parent)])
+        plan.apply(30)
+        self.assertTrue(cache.exists(), self.output)
+        self.assertTrue(pref.exists(), self.output)
+        self.assertFalse(log.exists(), self.output)
 
     def test_personal_menu_replaces_selection_without_adding_unscanned_files(self):
         path = self.app('MyTool')
@@ -500,9 +502,10 @@ ma_apps_main "$@"
         pref = self.file('Library/Preferences/net.mactools.fixture.plist')
         plan = self.plan(path)
         plan.preview()
-        self.assertTrue(plan.can_choose_data)
+        self.assertFalse(plan.leftovers[str(named.parent)].selected)
+        self.assertTrue(plan.leftovers[str(pref)].selected)
         new = self.file('Library/WebKit/net.mactools.fixture/session')
-        self.choose(plan, '0')
+        plan.choose_leftovers([str(named.parent)])
         self.assertTrue(named.exists())
         self.assertTrue(path.exists())
         plan.apply(30)
@@ -510,18 +513,18 @@ ma_apps_main "$@"
         self.assertTrue(pref.exists(), self.output)
         self.assertTrue(new.exists(), self.output)
 
-    def test_empty_personal_menu_keeps_all_personal_paths(self):
+    def test_empty_menu_keeps_all_leftovers(self):
         path = self.app('MyTool')
         named = self.file('Library/Application Support/MyTool/account')
         pref = self.file('Library/Preferences/net.mactools.fixture.plist')
         cache = self.file('Library/Caches/net.mactools.fixture/data')
         plan = self.plan(path)
         plan.preview()
-        self.choose(plan, '')
+        plan.choose_leftovers([])
         plan.apply(30)
         self.assertTrue(named.exists(), self.output)
         self.assertTrue(pref.exists(), self.output)
-        self.assertFalse(cache.exists(), self.output)
+        self.assertTrue(cache.exists(), self.output)
 
     def test_invalid_personal_menu_result_invalidates_preview(self):
         path = self.app('MyTool')
@@ -530,7 +533,7 @@ ma_apps_main "$@"
         plan = self.plan(path)
         plan.preview()
         with self.assertRaises(ValueError):
-            self.choose(plan, '99')
+            plan.choose_leftovers(['/unscanned'])
         with self.assertRaises(ValueError):
             plan.apply(30)
         self.assertTrue(path.exists())
@@ -544,7 +547,7 @@ ma_apps_main "$@"
         path.rename(path.with_name('previous.app'))
         replacement = self.app('MyTool')
         with self.assertRaisesRegex(ValueError, 'changed during selection'):
-            self.choose(plan, '0')
+            plan.choose_leftovers([next(iter(plan.leftovers))])
         self.assertFalse(plan.reviewed)
         self.assertTrue(replacement.exists())
         self.assertFalse((self.home / 'teardown').exists())

@@ -45,7 +45,7 @@ identifiers and holds back sensitive data. The menu has a localized title.
 `lib/core/app_protection.sh` includes versioned app names, release channels,
 shared family exclusions and UUID container discovery. `lib/uninstall/batch.sh`
 and `lib/core/file_ops.sh` recheck UUID ownership at removal. The mactools
-adapter reopens the scanned candidates for the menu and presents the chosen
+adapter lets users select scanned caches, logs and personal data in fzf and presents the chosen
 paths before final confirmation. `lib/core/pkg_receipts.sh` adapts the same
 release's batch receipt parsing for large packages, checks extraction errors
 and stages the cache next to its destination. Other modules retain the base

@@ -105,7 +105,7 @@ Search and select packages: white names, right-aligned versions, and green `✓`
 <details>
 <summary>More interfaces: app removal, disk cleanup, and system optimization</summary>
 
-**App removal with `macr`**: native apps appear first with yellow `app` labels. Press Enter to scan leftovers, then choose whether to clean them before confirming removal.
+**App removal with `macr`**: native apps appear first with yellow `app` labels. Press Enter to scan leftovers, then select individual paths before confirming removal.
 
 ![macr searching for Google Chrome with native app and removal details](images/remove-color-en.png)
 
@@ -164,7 +164,7 @@ maci --refresh               # Fetch the name catalog again
 
 macr                        # Native apps first, then Homebrew packages
 macr --apps                 # Native applications and leftovers only
-macr --apps --with-data      # Also select name matches. Use D to adjust
+macr --apps --with-data      # Also select name matches. Use Tab to adjust
 macr --apps --keep-data      # Keep personal data while cleaning caches and logs
 macr --apps --clean-leftovers # Uninstall apps and clean previewed leftovers
 macr --apps --keep-leftovers # Uninstall apps and explicitly keep leftovers
@@ -201,7 +201,7 @@ Native apps move to Trash. The preview checks parent directory permissions. Stor
 **Choosing personal data during removal**
 
 1. Select an app with `macr --apps`. The preview separates selected and retained data. By default it selects settings, containers, cookies and web storage that match the exact ID of the app or its own embedded extensions. Name-only matches stay unselected.
-2. At the cleanup prompt, type `D` and press Enter. Toggle paths with Space, save with Enter and review the updated plan before confirming removal. Answering `y` at the cleanup prompt accepts the displayed selection. Answering `n` keeps all leftovers.
+2. A second fzf menu opens automatically when selectable leftovers are found. Search by app, category or path. Use `Tab` to toggle individual caches, logs and personal data, `Ctrl+A` to select all and `Ctrl+D` to clear. Press `Enter` to review the final plan before confirming. An empty selection keeps all leftovers. `Esc` cancels removal entirely.
 3. `--with-data` (alias `--app-data`) preselects additional personal folders. Recognized browser profiles and App Group containers still require manual selection. Check whether other apps use a shared folder before selecting it. Use `--keep-data` to preserve personal data or `--keep-leftovers` to keep caches and logs too.
 
 For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftovers` keeps personal data unless you add `--with-data`. Add `--dry-run` to preview the same options first. Cleanup covers the listed local paths and leaves Keychain credentials and cloud accounts alone.

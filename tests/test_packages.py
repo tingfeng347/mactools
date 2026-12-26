@@ -146,6 +146,7 @@ class PackageTests(unittest.TestCase):
                      patch('mactools_apps.AppUninstallPlan') as plan_factory, \
                      patch.object(packages, 'confirm', return_value=accepted):
                     native_plan = plan_factory.return_value
+                    native_plan.leftovers = {}
                     native_plan.cask_identities = {(str(self.brew), 'firefox')}
                     native_plan.apply.return_value = 0
                     opts = packages.parser().parse_args(['remove', '--app-data', '--scan-timeout', '240'] + (['--dry-run'] if dry_run else []))
@@ -175,7 +176,8 @@ class PackageTests(unittest.TestCase):
             self.invoke('remove', '--app-data', '--yes')
         self.assertEqual(self.mutations(), [])
 
-    def test_interactive_native_uninstall_asks_about_leftovers(self):
+    @patch('os.isatty', return_value=False)
+    def test_non_tty_native_uninstall_asks_about_leftovers(self, _isatty):
         app = packages.Row('app', 'app-' + 'f' * 64, '1', display_name='Editor')
         for answer, expected in ((False, False), (True, True)):
             with self.subTest(answer=answer):
@@ -183,7 +185,7 @@ class PackageTests(unittest.TestCase):
                      patch('mactools_apps.AppUninstallPlan') as factory, \
                      patch.object(packages, 'confirm', side_effect=[answer, True]) as confirm:
                     factory.return_value.cask_identities = set()
-                    factory.return_value.can_choose_data = False
+                    factory.return_value.leftovers = {"cache": Mock()}
                     factory.return_value.apply.return_value = 0
                     opts = packages.parser().parse_args(['remove'])
                     queries = packages.Queries(str(self.brew), 15)
@@ -219,10 +221,10 @@ class PackageTests(unittest.TestCase):
 
     def test_personal_data_menu_never_bypasses_final_confirmation(self):
         row = packages.Row('app', 'app-' + 'a' * 64, '1', display_name='MyTool')
-        for answer, approved in (('d', False), ('D', True)):
+        for answer, approved in ((['cache'], False), (['cache'], True), ([], True), (None, False)):
             with self.subTest(approved=approved), patch('mactools_apps.resolve_apps', return_value=['resolved']), \
                  patch('mactools_apps.AppUninstallPlan') as factory, patch('os.isatty', return_value=True), \
-                 patch('builtins.input', return_value=answer), patch.object(packages, 'confirm', return_value=approved) as confirm:
+                 patch.object(packages, 'select_leftovers', return_value=answer), patch.object(packages, 'confirm', return_value=approved) as confirm:
                 plan = factory.return_value
                 plan.cask_identities = set()
                 plan.apply.return_value = 0
@@ -230,9 +232,33 @@ class PackageTests(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     packages.execute_selection(str(self.brew), packages.Queries(str(self.brew), 15), opts, [row])
                 self.assertIsNone(factory.call_args.kwargs['with_data'])
-                plan.choose_data.assert_called_once_with()
+                if answer is None:
+                    plan.choose_leftovers.assert_not_called()
+                    plan.apply.assert_not_called()
+                    confirm.assert_not_called()
+                    continue
+                plan.choose_leftovers.assert_called_once_with(answer)
+                if approved:
+                    plan.apply.assert_called_once_with(600, clean_leftovers=bool(answer))
                 confirm.assert_called_once()
                 self.assertEqual(plan.apply.called, approved)
+
+    def test_leftover_selector_checks_count_and_ignores_unchecked_cursor(self):
+        from mactools_apps import Leftover
+        items = [Leftover('Editor', '/Library/Logs/Editor', False, True),
+                 Leftover('Editor', '/Library/Application Support/Editor', True, False)]
+        with patch.object(packages.subprocess, 'run') as run:
+            def respond(argv, **kwargs):
+                rows = kwargs['input'].splitlines()
+                self.assertIn('--bind=load:select+down+first', argv)
+                self.assertNotIn('FZF_DEFAULT_OPTS', kwargs['env'])
+                return subprocess.CompletedProcess(argv, 0, response.format(*rows))
+            run.side_effect = respond
+            for response, expected in [('0\n{0}\n', []), ('1\n{1}\n', [items[1].path])]:
+                self.assertEqual(packages.select_leftovers(items), expected)
+            for response in ('1\nforged\n', '2\n{0}\n', '2\n{0}\n{0}\n'):
+                with self.assertRaises(ValueError):
+                    packages.select_leftovers(items)
 
     def test_successful_mutations_patch_selector_snapshots(self):
         cases = (

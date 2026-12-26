@@ -161,7 +161,7 @@ ma_apps_preview() {
 # preview and identity ledger before ma asks for confirmation.
 ma_apps_choose() {
     local details="$2" ledger="$3" casks="$4" with_data="$5" owners="$6" file
-    for file in "$details" "$details.candidates" "$ledger" "$casks"; do ma_apps_private_file "$file" || return 2; done
+    for file in "$details.selected" "$details" "$details.candidates" "$ledger" "$casks"; do ma_apps_private_file "$file" || return 2; done
     ma_apps_load_owners "$owners" || return $?
     local -a app_details=() running_apps=() leftover_notes=()
     local total_estimated_size=0
@@ -177,11 +177,33 @@ ma_apps_review() {
     export MOLE_UNINSTALL_WITH_DATA="$with_data"
     _uninstall_prepare_data_review || return $?
     if [[ "$1" == choose ]]; then
-        [[ ${#_review_personal_paths[@]} -gt 0 ]] || return 1
-        _uninstall_choose_personal_data || return $?
-    elif [[ ${#_review_personal_paths[@]} -gt 0 ]]; then
+        # Only intersect with the original scan, including disposable paths.
+        local -a chosen=()
+        while IFS= read -r -d '' file; do chosen+=("$file"); done < "$details.selected"
+        _review_selected_paths=()
+        for file in "${_review_personal_paths[@]+"${_review_personal_paths[@]}"}"; do
+            if [[ "$with_data" != 0 ]] && mole_identity_in_list "$file" "${chosen[@]+"${chosen[@]}"}"; then
+                _review_selected_paths+=("$file")
+            fi
+        done
+        for i in "${!_review_auto_files[@]}"; do
+            files=""
+            while IFS= read -r file; do
+                [[ -n "$file" ]] || continue
+                if mole_identity_in_list "$file" "${chosen[@]+"${chosen[@]}"}"; then
+                    files=$(append_line "$files" "$file")
+                fi
+            done <<< "${_review_auto_files[i]}"
+            _review_auto_files[i]="$files"
+        done
+        _uninstall_apply_data_selection || return $?
+    else
         (umask 077; printf '%s\0' "${_review_original_details[@]}" > "$details.candidates") || return 1
+        for i in "${!_review_auto_files[@]}"; do
+            printf '%s\0%s\0' "${_review_auto_files[i]}" "${_review_personal_files[i]}"
+        done > "$details.options" || return 1
     fi
+    i=0
     : > "$details"; : > "$ledger"; : > "$casks"
     ma_apps_text '应用及残留卸载预览（本机文件移到废纸篓，Homebrew 应用交由 brew 卸载）：' 'App and leftover uninstall preview (native files to Trash; Homebrew apps via brew uninstall):'
     local is_brew cask needs_sudo encoded_system encoded_diag encoded_review rest

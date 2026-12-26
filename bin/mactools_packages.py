@@ -903,6 +903,14 @@ def fzf_identity_options(fzf, env):
         return []
 
 
+def selector_env():
+    env = dict(os.environ)
+    env.pop('FZF_DEFAULT_OPTS', None)
+    env.pop('FZF_DEFAULT_OPTS_FILE', None)
+    env['SHELL'] = '/bin/sh'
+    return env
+
+
 def select(queries, opts):
     fzf = shutil.which('fzf')
     if not fzf:
@@ -930,10 +938,7 @@ def select(queries, opts):
         if getattr(opts, 'include_apps', False):
             # Preserve the app group before casks/formulae, including searches.
             argv.append('--no-sort')
-        env = dict(os.environ)
-        env.pop('FZF_DEFAULT_OPTS', None)
-        env.pop('FZF_DEFAULT_OPTS_FILE', None)
-        env['SHELL'] = '/bin/sh'
+        env = selector_env()
         cached = cached_selector(queries, opts)
         # On a cold start stream native apps as a provisional snapshot, then
         # reload them with aliases after the slower Homebrew query finishes.
@@ -1172,6 +1177,55 @@ def cask_identity(brew, token):
     return (os.path.realpath(brew), token[len(prefix):] if token.startswith(prefix) else token)
 
 
+def leftover_label(item):
+    if not item.personal:
+        return text('日志', 'Logs') if '/Library/Logs/' in item.path else text('缓存', 'Cache')
+    for folder, label in [('Group Containers', text('共享数据', 'Shared')),
+                          ('Preferences', text('偏好设置', 'Settings')),
+                          ('Containers', text('应用容器', 'Container'))]:
+        if '/Library/' + folder + '/' in item.path:
+            return label
+    return text('个人数据', 'Personal')
+
+
+def select_leftovers(items):
+    fzf = shutil.which('fzf')
+    if not fzf:
+        raise ValueError(text('未找到 fzf，请先运行 brew install fzf', 'fzf not found. Run brew install fzf first'))
+    rows = {}
+    initial = 0
+    home = str(Path.home().resolve()) + '/'
+    for i, item in enumerate(sorted(items, key=lambda item: not item.selected)):
+        initial += int(item.selected)
+        path = '~/' + item.path[len(home):] if item.path.startswith(home) else item.path
+        label = cell(leftover_label(item), 10)
+        row = f'{i}\t{label}  {cell(clean(item.app), 16)}  {clean(path)}'
+        rows[row] = item.path
+    header = text('Tab 切换  Ctrl+A 全选  Ctrl+D 清空  Enter 继续  Esc 取消卸载',
+                  'Tab toggle  Ctrl+A select all  Ctrl+D clear  Enter continue  Esc cancel removal')
+    header += '\n' + text('仅清理勾选项，全部取消则只卸载应用。', 'Only checked paths will be cleaned. Clear all to keep all leftovers.')
+    argv = [fzf, '--multi', '--sync', '--wrap', '--no-sort', '--delimiter=\t', '--with-nth=2..',
+            '--height=95%', '--layout=reverse', '--border', '--header=' + header,
+            '--prompt=' + text('搜索残留 › ', 'Search leftovers › '),
+            '--bind=tab:toggle+down,shift-tab:toggle+up,ctrl-a:select-all,ctrl-d:deselect-all',
+            # fzf implicitly accepts the cursor row if nothing is checked.
+            '--bind=enter:transform:echo "print($FZF_SELECT_COUNT)+accept"']
+    if initial:
+        argv.append('--bind=load:' + 'select+down+' * initial + 'first')
+    result = subprocess.run(argv, input='\n'.join(rows) + '\n', text=True,
+                            stdout=subprocess.PIPE, env=selector_env())
+    if result.returncode in (1, 130):
+        return None
+    count, *lines = result.stdout.rstrip('\n').split('\n')
+    if result.returncode or any(line not in rows for line in lines):
+        raise ValueError(text('残留选择失败，已取消卸载。', 'Leftover selection failed. Removal cancelled.'))
+    if count == '0':
+        return []
+    if count != str(len(lines)) or not lines or len(set(lines)) != len(lines):
+        raise ValueError('Invalid leftover selection.')
+    return [rows[line] for line in lines]
+
+
 def review_leftovers(app_plan, opts):
     """Return the cleanup choice, or None for a preview or cancelled prompt."""
     if opts.keep_leftovers:
@@ -1180,25 +1234,16 @@ def review_leftovers(app_plan, opts):
         return opts.clean_leftovers
     if opts.dry_run:
         return True if opts.clean_leftovers else None
-    if opts.keep_data or not app_plan.can_choose_data or not (os.isatty(0) and os.isatty(1)):
+    if not app_plan.leftovers:
+        return False
+    if not (os.isatty(0) and os.isatty(1)):
         return opts.clean_leftovers or confirm(text('是否同时清理预览中的残留？',
                                                    'Also clean the previewed leftovers?'), False)
-
-    prompt = (text('按 Enter 继续清理，输入 D 逐项选择个人数据：',
-                   'Enter to continue cleaning, D to choose personal data: ')
-              if opts.clean_leftovers else
-              text('是否清理预览中的残留？[y/N/D 逐项选择个人数据] ',
-                   'Clean previewed leftovers? [y/N/D choose personal data] '))
-    try:
-        answer = input(prompt).strip().lower()
-    except (EOFError, KeyboardInterrupt):
+    selected = select_leftovers(app_plan.leftovers.values())
+    if selected is None:
         return None
-    if answer == 'd':
-        app_plan.choose_data()
-        return True
-    if answer in ('', 'y', 'n'):
-        return answer == 'y' or (not answer and opts.clean_leftovers)
-    return None
+    app_plan.choose_leftovers(selected)
+    return bool(selected)
 
 
 def execute_selection(brew, queries, opts, selected):

@@ -105,7 +105,7 @@ curl -fsSL https://raw.githubusercontent.com/tingfeng347/mactools/main/uninstall
 <details>
 <summary>更多界面：应用卸载、空间清理与系统优化</summary>
 
-**应用卸载 `macr`**：本机应用使用黄色 `app` 标识并置顶；按 Enter 后扫描残留，再选择是否清理并确认卸载。
+**应用卸载 `macr`**：本机应用使用黄色 `app` 标识并置顶；按 Enter 后扫描残留，自动进入残留多选菜单，最后确认卸载。
 
 ![macr 搜索 Google Chrome，展示本机应用及卸载详情](images/remove-color.png)
 
@@ -164,7 +164,7 @@ maci --refresh               # 重新获取名称目录
 
 macr                        # 本机应用排在前面，随后是 Homebrew 软件
 macr --apps                 # 只选择本机应用及残留
-macr --apps --with-data      # 多选按名称匹配的数据，可用 D 调整
+macr --apps --with-data      # 多选按名称匹配的数据，用 Tab 调整
 macr --apps --keep-data      # 保留个人数据，仍可清理缓存和日志
 macr --apps --clean-leftovers # 卸载应用并清理预览中的残留
 macr --apps --keep-leftovers # 只卸载应用，明确保留预览中的残留
@@ -201,7 +201,7 @@ macu --refresh-index        # 先确认并执行 brew update，再查看更新
 **卸载时怎样清理个人数据**
 
 1. 用 `macr --apps` 选择应用。预览分开显示已勾选和保留的数据。默认勾选精确匹配应用或其专属扩展标识的偏好、容器、Cookie 和网页存储等路径。仅按名称找到的目录默认保留。
-2. 在清理残留的提示处输入 `D` 并回车，按空格切换勾选，回车保存。检查更新后的路径，再确认卸载。直接回答 `y` 清理预览中勾选的项目，回答 `n` 只卸载应用。
+2. 扫描到可选残留后，自动打开第二个 fzf 菜单。按应用名、类别或路径搜索，用 `Tab` 逐项勾选缓存、日志和个人数据。`Ctrl+A` 全选，`Ctrl+D` 清空。按 `Enter` 查看最终计划，确认后才执行。清空后继续只卸载应用，`Esc` 取消整个卸载。
 3. `--with-data`（也可用 `--app-data`）会预选更多个人目录。已识别的浏览器资料、共享组容器等仍需手选。确认共享目录已无其他用途后再勾选。`--keep-data` 保留个人数据，`--keep-leftovers` 连缓存和日志也保留。
 
 自动执行时，单用 `--yes` 保留所有残留。`--yes --clean-leftovers` 保留个人数据，要一并清理须再传 `--with-data`。可先加 `--dry-run` 核对同一组参数。清理范围限于预览列出的本地路径，不清除钥匙串凭据或云端账号。
