@@ -15,8 +15,10 @@
      assert_path_exists libexec/"bin/mactools_optimize.py"
 +    assert_path_exists libexec/"bin/mactools_top.py"
 +    assert_match "--min-memory", shell_output("#{bin}/mato --help")
-     assert_match "--list-json", (libexec/"bin/mactools_packages.py").read
-     assert_match "--pick", (libexec/"bin/mactools_packages.py").read
+-    assert_match "--list-json", (libexec/"bin/mactools_packages.py").read
+-    assert_match "--pick", (libexec/"bin/mactools_packages.py").read
++    assert_match "--list", shell_output("#{bin}/maci --help")
++    assert_match "--dry-run", shell_output("#{bin}/macu --help")
      assert_match "browser-cache", shell_output("#{bin}/ma clean --exact browser-cache --list")
 @@ -47,7 +49,7 @@
      assert_match "--apps", shell_output("#{bin}/macr --help")

@@ -1,6 +1,7 @@
 """Manage AI clients through their official distribution channels."""
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -65,6 +66,14 @@ TOOLS = {
 }
 
 BREW_PREFIXES = (Path('/opt/homebrew'), Path('/usr/local'))
+# A keg directory alone only identifies the container. For example, global
+# npm installs may live underneath the Node formula itself.
+BREW_TOKENS = {
+    'codex': {'codex', 'codex-cli'}, 'claude': {'claude-code'},
+    'opencode': {'opencode'}, 'pi': {'pi-coding-agent'},
+    'gemini': {'gemini-cli'}, 'qwen': {'qwen-code'},
+    'qodercn': {'qodercn', 'qoderclicn'}, 'zcode': {'zcode', 'zcode-cli'},
+}
 
 
 @dataclass
@@ -142,12 +151,38 @@ def detect(name):
     return next(iter(detect_all(name)), Installation())
 
 
+def node_package(name, path, *, bundled=False):
+    """Only accept this client's package, including its known legacy names."""
+    parent, _, installed = str(path).rpartition('/node_modules/')
+    candidates = [TOOLS[name]['package']]
+    if name == 'pi':
+        candidates.append('@mariozechner/pi-coding-agent')
+        if bundled:
+            candidates.append('pi')
+    package = next((p for p in candidates if p and installed.startswith(p + '/')), '')
+    if not package or ('/node_modules/' in parent and '/.pnpm/' not in parent):
+        return ''
+    manifest = Path(parent) / 'node_modules' / package / 'package.json'
+    if os.path.lexists(manifest):
+        if not manifest.is_file():
+            return ''
+        try:
+            metadata = json.loads(manifest.read_text())
+        except (ValueError, OSError):
+            return ''
+        if not isinstance(metadata, dict) or metadata.get('name') != package:
+            return ''
+    return package
+
+
 def classify(name, found):
     home = Path.home()
     native = home / ('.opencode/bin' if name == 'opencode' else '.local/bin') / name
-    native_paths = [native.resolve()]
+    native_paths = [native.absolute()]
+    if name == 'opencode':
+        native_paths.append(home / '.local/bin/opencode')
     if name == 'codex' and os.environ.get('CODEX_INSTALL_DIR'):
-        native_paths.append((Path(os.environ['CODEX_INSTALL_DIR']).expanduser() / name).resolve())
+        native_paths.append((Path(os.environ['CODEX_INSTALL_DIR']).expanduser() / name).absolute())
     pi_root = Path(os.environ.get('PI_CODING_AGENT_DIR', str(home / '.pi/agent'))).expanduser().resolve()
     path = Path(found).resolve()
     value = str(path)
@@ -155,16 +190,17 @@ def classify(name, found):
         return Installation(found, 'source')
     if name == 'qodercn' and within(path, home / '.qoder-cn/bin/qoderclicn'):
         return Installation(found, 'native')
-    # Homebrew formulas can contain node_modules. Attribute the enclosing keg
-    # first, and retain its prefix rather than using whichever brew is on PATH.
+    # Only a recognized client formula may own a bundled node_modules tree.
     for marker, method in [('Cellar', 'brew'), ('Caskroom', 'brew-cask')]:
         if marker in path.parts:
             index = path.parts.index(marker)
             if len(path.parts) < index + 4:
-                continue
+                return Installation(found, 'unmanaged')
             package = path.parts[index + 1]
-            if not re.fullmatch(r'[a-z0-9][a-z0-9@+_.-]*', package):
-                continue
+            if package not in BREW_TOKENS[name]:
+                return Installation(found, 'unmanaged')
+            if '/node_modules/' in value and not node_package(name, path, bundled=True):
+                return Installation(found, 'unmanaged')
             prefix = Path(*path.parts[:index])
             return Installation(found, method, package, prefix=str(prefix),
                                 manager=str(prefix / 'bin/brew'))
@@ -177,9 +213,9 @@ def classify(name, found):
         bun_global = os.environ.get('BUN_INSTALL_GLOBAL_DIR')
         is_bun = '/install/global/node_modules/' in value or (bun_global and within(path, Path(bun_global).expanduser().resolve()))
         method = "pnpm" if "/.pnpm/" in value else "bun" if is_bun else "npm"
-        package = TOOLS[name]["package"]
-        if name == "pi" and "/node_modules/@mariozechner/pi-coding-agent/" in value:
-            package = "@mariozechner/pi-coding-agent"
+        package = node_package(name, path)
+        if not package:
+            return Installation(found, 'unmanaged')
         prefix = ''
         if method == 'npm' and '/lib/node_modules/' in value:
             prefix = value.split('/lib/node_modules/', 1)[0] or '/'
@@ -198,14 +234,14 @@ def classify(name, found):
         manager_path = next((str(item) for item in managers if item.is_file() and os.access(item, os.X_OK)),
                             shutil.which(method) or '')
         return Installation(found, method, package, prefix=prefix, manager=manager_path)
-    native_roots = [
-        home / ".local/share/codex",
-        home / ".local/share/claude",
-        home / ".opencode/bin",
-        Path(os.environ.get("CODEX_HOME", str(home / ".codex")))
-        / "packages/standalone",
-    ]
-    if name in {'codex', 'claude', 'opencode', 'pi'} and (path in native_paths or any(within(path, root.expanduser().resolve()) for root in native_roots)):
+    native_roots = {
+        'codex': [home / '.local/share/codex', Path(os.environ.get('CODEX_HOME', home / '.codex')) / 'packages/standalone'],
+        'claude': [home / '.local/share/claude'],
+        'opencode': [home / '.opencode/bin'],
+        'pi': [],
+    }
+    if name in native_roots and (path in native_paths or any(
+            within(path, root.expanduser().absolute()) for root in native_roots[name])):
         return Installation(found, "native")
     return Installation(found, "unmanaged")
 
@@ -268,6 +304,56 @@ def homebrew_manager(existing):
     return existing.manager
 
 
+def native_file_removal(existing, runtime, launchers):
+    """A shared runtime can contain multiple versions and user-managed files."""
+    launcher = Path(existing.path).expanduser()
+    target = launcher.resolve()
+    # detect_all groups aliases of one executable. Only list known managed
+    # entry points, never any other user-provided symlinks from PATH.
+    paths = [launcher]
+    for alias in existing.aliases:
+        path = Path(alias)
+        if path in launchers and path not in paths and path.resolve() == target:
+            paths.append(path)
+    steps = [['@remove', str(path)] for path in paths]
+    if runtime.is_symlink() or not within(target, runtime):
+        return steps
+    if target not in paths:
+        names = {p.name for p in launchers}
+        known = (target.name in names
+                 or (target.parent == runtime / 'versions' and re.fullmatch(r'\d+(\.\d+)+[-.a-zA-Z0-9]*', target.name))
+                 or any(re.fullmatch(re.escape(name) + r'-[0-9][-.a-zA-Z0-9]*', target.name)
+                        for name in names))
+        if not known:
+            raise ValueError(f'Unrecognized native executable: {target}')
+        steps.append(['@remove', str(target)])
+    for directory in target.parents:
+        if not within(directory, runtime):
+            break
+        steps.append(['@rmdir-empty', str(directory)])
+    return steps
+
+
+def removal_identity(name, existing):
+    """Bind the approved launcher, its resolved binary and the owning manager."""
+    current = classify(name, existing.path)
+    if (current.method, current.package, current.prefix, current.manager) != (
+            existing.method, existing.package, existing.prefix, existing.manager):
+        raise ValueError(text('安装来源已改变，请重新预览。', 'Installation owner changed. Preview again.'))
+    paths = set(existing.aliases or (existing.path,))
+    if existing.manager:
+        paths.add(existing.manager)
+    identity = []
+    for value in sorted(paths):
+        path = Path(value)
+        target = path.resolve(strict=True)
+        if value != existing.manager and existing.target and str(target) != existing.target:
+            raise ValueError(text('安装入口已改变，请重新预览。', 'Launcher changed. Preview again.'))
+        for info in (path.lstat(), target.stat()):
+            identity.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+    return identity
+
+
 def plan(name, existing, action, yes=False):
     method = existing.method
     package = existing.package
@@ -281,9 +367,9 @@ def plan(name, existing, action, yes=False):
             runtime = Path.home() / '.qoder-cn/bin/qoderclicn'
             if not within(launcher.resolve(), runtime) or launcher.name not in {'qoderclicn', 'qodercn'}:
                 raise ValueError('Unrecognized Qoder CN native installation')
-            steps = [['@remove', str(launcher)]]
-            steps.append(['@remove-tree', str(runtime)])
-            return steps
+            return native_file_removal(existing, runtime, {
+                root / exe for root in (Path.home() / '.local/bin', runtime)
+                for exe in ('qoderclicn', 'qodercn')})
         if method in {"npm", "pnpm", "bun"}:
             verb = "uninstall" if method == "npm" else "remove"
             return [manager_command(existing, [verb, "--global", package])]
@@ -296,7 +382,7 @@ def plan(name, existing, action, yes=False):
                     package,
                 ]
             ]
-        if method in {"native", "unmanaged"} and name == "opencode":
+        if method == "native" and name == "opencode":
             home = Path.home()
             launcher = Path(existing.path).expanduser()
             official_launchers = {
@@ -319,10 +405,6 @@ def plan(name, existing, action, yes=False):
             if not os.path.exists("/dev/tty"):
                 raise ValueError("Pi 官方卸载器需要交互式终端（TTY）")
             return [["@pi-uninstaller", TOOLS[name]["url"], TOOLS[name]["shell"]]]
-        if method == "native" and name == "opencode":
-            return [
-                [existing.path, "uninstall", "--force", "--keep-config", "--keep-data"]
-            ]
         if method == "native" and name == "claude":
             home = Path.home()
             launcher = Path(existing.path).expanduser()
@@ -333,10 +415,7 @@ def plan(name, existing, action, yes=False):
                 raise ValueError(
                     f"claude: refusing to remove unexpected native path: {launcher}"
                 )
-            steps = [["@remove", str(launcher)]]
-            if within(launcher.resolve(), share.resolve()):
-                steps.append(["@remove-tree", str(share)])
-            return steps
+            return native_file_removal(existing, share, {home / '.local/bin/claude'})
         if method == "native" and name == "codex":
             home = Path.home()
             code_home = Path(
@@ -359,10 +438,7 @@ def plan(name, existing, action, yes=False):
                 raise ValueError(
                     f"codex: refusing to remove unexpected native path: {launcher}"
                 )
-            steps = [["@remove", str(launcher)]]
-            if within(launcher.resolve(), runtime.resolve()):
-                steps.append(["@remove-tree", str(runtime)])
-            return steps
+            return native_file_removal(existing, runtime, {home / '.local/bin/codex', install_dir / 'codex'})
         raise ValueError(
             f"{name}: {text('暂不支持此安装方式的卸载', 'uninstall is not supported for this installation method')}: {existing.path}"
         )
@@ -437,6 +513,8 @@ def display_plan(steps):
                     ),
                     flush=True,
                 )
+        elif step[0] == '@rmdir-empty':
+            print(text('仅在目录为空时移除 ', 'Remove only if empty: ') + shlex.quote(step[1]))
         elif step[0] in {"@remove", "@remove-tree"}:
             command(["rm", "-f" if step[0] == "@remove" else "-rf", "--", step[1]])
         else:
@@ -545,6 +623,13 @@ def execute(steps, timeout):
                 result = run(
                     [step[2], str(script), *step[3:]], timeout=600, env=env, **terminal_io
                 )
+        elif step[0] == '@rmdir-empty':
+            try:
+                Path(step[1]).rmdir()
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EEXIST, errno.ENOENT):
+                    raise
+            continue
         elif step[0] in {"@remove", "@remove-tree"}:
             target = Path(step[1]).expanduser()
             if target.is_symlink() or target.is_file():
@@ -576,7 +661,7 @@ def selector_cell(value, width, **alignment):
     return cell(result, width, **alignment)
 
 
-def preview_tool(name):
+def preview_tool(name, selected_path=''):
     if name not in TOOLS:
         raise ValueError('Unknown AI client')
     print(name + '\n')
@@ -586,6 +671,8 @@ def preview_tool(name):
         print('\n' + text('源码构建：Git、Node.js 24.14+、pnpm（版本以仓库为准）。',
                            'Source build: Git, Node.js 24.14+, repository-pinned pnpm.'))
     found = detect_all(name)
+    if selected_path:
+        found = [item for item in found if clean(item.path) == selected_path]
     if not found:
         print('\n' + text('未安装', 'Not installed'))
     for item in found:
@@ -617,14 +704,16 @@ def choose(action):
     for name in candidates:
         found = installations[name]
         entries = found if action == 'uninstall' else [None]
-        for item in entries:
+        for index, item in enumerate(entries, 1):
             state = text('已安装', 'Installed') if found else text('未安装', 'Not installed')
-            if item is None and len(found) > 1:
-                state += f' ({len(found)})'
+            if len(found) > 1:
+                state += f' {index}/{len(found)}' if item else f' ({len(found)})'
             methods = item.method if item else '/'.join(dict.fromkeys(i.method for i in found)) or '-'
             visible = (selector_cell(name, name_width) + ' ' +
                        selector_cell(state, state_width, center=True) + ' ' +
                        selector_cell(methods, source_width, right=True))
+            if item and len(found) > 1:
+                visible += '  ' + clean(item.path)
             # Metadata stays hidden; retain exact row identity for duplicate installs.
             row = '\t'.join([name, str(len(rows)), clean(item.path) if item else '', visible])
             rows.append(row)
@@ -634,6 +723,8 @@ def choose(action):
         'Tab select  Enter confirm  Ctrl+/ details  Esc exit\nCtrl+A select all  Ctrl+D clear',
     ) + '\n\n' + headings
     preview = shlex.join([sys.executable, str(Path(__file__).resolve()), '--preview']) + ' {1}'
+    if action == 'uninstall':
+        preview += ' {3}'
     env = dict(os.environ)
     env.pop('FZF_DEFAULT_OPTS', None)
     env.pop('FZF_DEFAULT_OPTS_FILE', None)
@@ -948,11 +1039,12 @@ def main(argv=None):
             print(text(f'跳过 {name}：未安装', f'SKIP {name}: not installed'))
             continue
         steps = plan(name, found, args.action, args.yes if args.action == 'uninstall' else False)
+        identity = removal_identity(name, found) if args.action == 'uninstall' else None
         action_name = {'install': text('安装', 'install'), 'update': text('更新', 'update'),
                        'uninstall': text('卸载', 'uninstall')}[args.action]
         print(f'{name}: {found.method} → {action_name}' + (f' ({found.path})' if found.path else ''), flush=True)
         display_plan(steps)
-        operations.append((name, found, steps))
+        operations.append((name, found, steps, identity))
     if not operations or args.dry_run:
         return 0
     if not confirm(
@@ -965,8 +1057,10 @@ def main(argv=None):
         args.yes,
     ):
         return 0
-    for name, found, steps in operations:
+    for name, found, steps, identity in operations:
         try:
+            if identity is not None and identity != removal_identity(name, found):
+                raise ValueError(text('安装文件已改变，请重新预览。', 'Installation files changed. Preview again.'))
             execute(steps, args.timeout)
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
             print(text(f'失败 {name}：{error}', f'FAIL {name}: {error}'), flush=True)
@@ -979,8 +1073,8 @@ def main(argv=None):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == '--preview':
-            preview_tool(sys.argv[2])
+        if len(sys.argv) in (3, 4) and sys.argv[1] == '--preview':
+            preview_tool(*sys.argv[2:])
         else:
             sys.exit(main())
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:

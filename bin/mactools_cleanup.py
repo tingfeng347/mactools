@@ -5,7 +5,7 @@ import shutil
 import stat
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from mactools_runtime import command, run, text
@@ -100,6 +100,7 @@ class CachePlan:
     argv: list
     env: dict
     cwd: str
+    reviewed_directory: os.stat_result = field(default=None, init=False, repr=False)
 
     @property
     def contents(self):
@@ -107,9 +108,19 @@ class CachePlan:
         # user-managed tools. `cache clean` targets _cacache, not that root.
         return self.path / '_cacache' if self.name == 'npm-cache' else self.path
 
+    def directory_stat(self):
+        try:
+            info = self.contents.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError(text('缓存目标必须是实际目录。', 'The cache must be a real directory.'))
+        return info
+
     def preview(self):
+        self.reviewed_directory = self.directory_stat()
         print(text('缓存目录：', 'Cache directory: ') + str(self.contents))
-        if self.contents.exists():
+        if self.reviewed_directory is not None:
             size, complete = cache_size(self.contents)
             prefix = '' if complete else text('至少 ', 'at least ')
             print(text('当前缓存大小：', 'Current cache size: ') + prefix + format_size(size))
@@ -131,10 +142,13 @@ class CachePlan:
             return 0
         if current.path != self.path or current.argv != self.argv:
             raise ValueError(text('缓存配置已变化，请重新预览。', 'Cache configuration changed; preview again.'))
-        if not self.contents.exists():
+        info = self.directory_stat()
+        if info is None:
             return 0
+        if self.reviewed_directory is None or not os.path.samestat(self.reviewed_directory, info):
+            raise ValueError(text('缓存目录已变化，请重新预览。', 'Cache directory changed. Preview it again.'))
         if self.name == 'xcode-derived':
-            clear_xcode()
+            clear_xcode(self.reviewed_directory)
             return 0
         command(self.argv)
         return run(self.argv, env=self.env, cwd=self.cwd, timeout=600).returncode
@@ -184,7 +198,7 @@ def development_plan(name, timeout):
     return CachePlan(name, path, prefix + argv, env, cwd)
 
 
-def clear_xcode():
+def clear_xcode(reviewed_directory=None):
     """Walk from home using directory descriptors; never traverse symlinks.
 
     Keep each directory open while clearing it so replacements cannot redirect
@@ -198,6 +212,9 @@ def clear_xcode():
             child = os.open(component, flags, dir_fd=fd)
             os.close(fd)
             fd = child
+        if reviewed_directory is not None and not os.path.samestat(reviewed_directory, os.fstat(fd)):
+            raise ValueError(text('DerivedData 目录已被替换，请重新预览。',
+                                  'DerivedData was replaced. Preview it again.'))
 
         def empty(directory):
             with os.scandir(directory) as entries:

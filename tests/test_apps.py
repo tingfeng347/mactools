@@ -374,17 +374,12 @@ ma_apps_main "$@"
     def test_cask_identity_is_exported_and_admin_denial_does_not_teardown(self):
         path = self.app()
         plan = self.plan(path)
-        original_unpack = self.unpack
-
-        def cask_unpack(destination):
-            original_unpack(destination)
-            script = destination / 'mactools-apps.sh'
-            content = script.read_text()
-            script.write_text(content)
-
+        # A cask in a read-only parent needs authorization independently of its source.
+        path.parent.chmod(0o555)
+        self.addCleanup(path.parent.chmod, 0o755)
         self.owner_mock.return_value = {str(path): ('/bin/echo', 'fixture/tap/fixture-cask')}
-        with patch.object(apps, 'unpack_bundle', side_effect=cask_unpack):
-            plan.preview()
+        plan.preview()
+        self.assertIn('Administrator authorization', self.output)
         self.assertEqual(plan.cask_names, {'fixture/tap/fixture-cask'}, self.output)
         self.assertEqual(plan.cask_identities, {('/bin/echo', 'fixture/tap/fixture-cask')})
         self.assertIn('/bin/echo uninstall --cask fixture/tap/fixture-cask', self.output)
@@ -392,6 +387,28 @@ ma_apps_main "$@"
             plan.apply(30)
         self.assertTrue(path.exists())
         self.assertFalse((self.home / 'teardown').exists())
+
+        self.assertIn('NO REAL ADMIN', self.output)
+
+    def test_store_receipt_and_root_owner_do_not_force_admin_for_writable_trash_move(self):
+        path = self.app()
+        self.file('Applications/测试 App.app/Contents/_MASReceipt/receipt')
+        original = self.unpack
+
+        def root_owned(destination):
+            original(destination)
+            wrapper = destination / 'mactools-apps.sh'
+            wrapper.write_text(wrapper.read_text().replace('ma_apps_main "$@"',
+                'get_file_owner() { echo root; }\nma_apps_main "$@"'))
+
+        plan = self.plan(path)
+        self.assertTrue(plan.apps[0].store)
+        with patch.object(apps, 'unpack_bundle', side_effect=root_owned):
+            plan.preview()
+            self.assertNotIn('Administrator authorization', self.output)
+            plan.apply(30)
+        self.assertNotIn('NO REAL ADMIN', self.output)
+        self.assertFalse(path.exists())
 
     def test_cask_apply_invokes_exact_prefix_and_full_token(self):
         path = self.app()
@@ -425,19 +442,10 @@ esac
         brew.chmod(0o755)
         # Exercise real ownership detection with Homebrew's non-TTY output.
         self.owner_patch.stop()
-        original_unpack = self.unpack
-
-        def authorized_unpack(destination):
-            original_unpack(destination)
-            wrapper = destination / 'mactools-apps.sh'
-            wrapper.write_text(wrapper.read_text().replace(
-                "ensure_sudo_session() { echo 'NO REAL ADMIN' >&2; return 1; }",
-                'ensure_sudo_session() { return 0; }'))
-
         plan = self.plan(path)
-        with patch.object(apps, '_brew_candidates', return_value=[str(brew)]), \
-             patch.object(apps, 'unpack_bundle', side_effect=authorized_unpack):
+        with patch.object(apps, '_brew_candidates', return_value=[str(brew)]):
             plan.preview()
+            self.assertNotIn('Administrator authorization', self.output)
             self.assertEqual(plan.cask_identities, {(str(brew), 'owner/tap/fixture')})
             plan.apply(30)
         self.assertFalse(path.exists(), self.output)
@@ -539,15 +547,13 @@ class StoreOrigin(unittest.TestCase):
         # An empty marker proves nothing; the receipt file is the signal.
         self.assertFalse(apps._app(str(path)).store)
 
-    def test_admin_requirement_follows_bundle_ownership(self):
-        app = apps._app(str(self.app()))
-        with patch.object(apps.os, 'stat') as stat:
-            stat.return_value.st_uid = 0
-            self.assertTrue(apps.needs_admin(app))
-            stat.return_value.st_uid = os.getuid()
-            self.assertFalse(apps.needs_admin(app))
-            stat.side_effect = OSError
-            self.assertFalse(apps.needs_admin(app))
+    def test_admin_hint_matches_mole_trash_parent_permissions(self):
+        path = self.app()
+        app = apps._app(str(path))
+        self.assertFalse(apps.needs_admin(app))
+        path.parent.chmod(0o555)
+        self.addCleanup(path.parent.chmod, 0o755)
+        self.assertTrue(apps.needs_admin(app))
 
 
 if __name__ == '__main__':

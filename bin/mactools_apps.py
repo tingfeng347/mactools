@@ -64,11 +64,8 @@ def _store_installed(location):
 
 
 def needs_admin(app):
-    """Removing a bundle owned by root needs an administrator password."""
-    try:
-        return os.stat(app.path).st_uid == 0
-    except OSError:
-        return False
+    """Match Mole's Trash-mode preflight. The reviewed plan is authoritative."""
+    return not os.access(os.path.dirname(app.path), os.W_OK)
 
 
 def _app(path, bundle_id='', name=''):

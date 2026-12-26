@@ -151,6 +151,73 @@ class Engine(unittest.TestCase):
         self.assertFalse(old.exists(), self.output)
         self.assertTrue(late.exists(), self.output)
 
+    def test_shared_list_repair_uses_only_the_reviewed_corrupt_file(self):
+        name = 'Library/Application Support/com.apple.sharedfilelist/FavoriteItems.sfl3'
+        broken = self.file(name, b'not a plist')
+        with self.plan(['shared-file-list-repair']) as plan:
+            plan.preview()
+            self.assertIn('Would repair 1', self.output)
+            self.assertNotIn('Repaired 1', self.output)
+            self.assertIn(bytes(broken), (plan.path / 'approved.bin').read_bytes())
+            self.assertTrue(broken.exists())
+            broken.rename(broken.with_suffix('.previous'))
+            self.file(name, b'new invalid file')
+            with self.assertRaises(ValueError):
+                plan.apply()
+        self.assertTrue(broken.exists(), self.output)
+        with self.plan(['shared-file-list-repair']) as plan:
+            plan.preview()
+            plan.apply()
+        self.assertFalse(broken.exists(), self.output)
+        self.assertIn('Repaired 1', self.output)
+
+    def test_protected_shared_list_never_enters_the_plan(self):
+        broken = self.file('Library/Application Support/com.apple.sharedfilelist/FavoriteItems.sfl3', b'not a plist')
+        self.file('.config/mactools/mole/whitelist', bytes(broken))
+        with self.plan(['shared-file-list-repair']) as plan:
+            plan.preview()
+            self.assertNotIn(bytes(broken), (plan.path / 'approved.bin').read_bytes())
+            plan.apply()
+        self.assertIn('protected', self.output.lower())
+        self.assertNotIn('Repaired 1', self.output)
+        self.assertTrue(broken.exists())
+
+    def test_history_cleanup_honors_path_protection_in_both_phases(self):
+        db = self.file('Library/Application Support/Knowledge/knowledgeC.db', b'')
+        self.fake('du', 'echo "105000 total"')
+        rules = self.file('.config/mactools/mole/whitelist', b'')
+        connection = sqlite3.connect(str(db))
+        connection.executescript('CREATE TABLE ZOBJECT (ZCREATIONDATE REAL); INSERT INTO ZOBJECT VALUES (0);')
+        connection.close()
+        for before, after in ((db, db), (None, db.parent), (None, str(db) + '-wal'),
+                              (None, str(db) + '-shm'), (None, str(db) + '-journal'), (None, None)):
+            with self.subTest(before=before, after=after):
+                rules.write_text(str(before) + '\n' if before else '')
+                with self.plan(['coreduet-cleanup']) as plan:
+                    plan.preview()
+                    rules.write_text(str(after) + '\n' if after else '')
+                    plan.apply()
+                connection = sqlite3.connect(str(db))
+                count = connection.execute('SELECT count(*) FROM ZOBJECT').fetchone()[0]
+                connection.close()
+                self.assertEqual(count, 1 if after else 0)
+
+    def test_database_tasks_report_protected_paths_without_opening_them(self):
+        self.file('Library/Mail/V10/MailData/Envelope Index')
+        self.file('Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2')
+        self.file('Library/Safari/History.db')
+        self.file('.config/mactools/mole/whitelist', b'~/Library/Safari')
+        self.fake('sqlite3', 'touch "$HOME/opened"; exit 1')
+        self.fake('file', 'echo "SQLite 3.x database"')
+        with self.plan(['quarantine-cleanup', 'sqlite-vacuum']) as plan:
+            plan.preview()
+            plan.apply()
+        self.assertFalse((self.home / 'opened').exists())
+        self.assertIn('quarantine-cleanup: skipped', self.output)
+        self.assertIn('sqlite-vacuum: skipped', self.output)
+        self.assertNotIn('already clean', self.output)
+        self.assertNotIn('No databases found', self.output)
+
     def test_database_preview_is_readonly_and_replaced_database_not_modified(self):
         database = self.file('Library/Safari/History.db', b'SQLite format 3\0' + b'x' * 4096)
         self.fake('file', 'echo "SQLite 3.x database"')
@@ -232,6 +299,17 @@ exit 90''')
             plan.apply()
         self.assertFalse((self.home / 'defaults-writes').exists())
         self.assertIn('skipped', self.output.lower())
+
+    def test_last_task_is_protected_with_or_without_newline(self):
+        rules = self.file('.config/mactools/mole/whitelist_optimize', b'')
+        for prefix in ('', 'disk_verify\n# protected\n\n'):
+            for suffix in ('', '\n'):
+                with self.subTest(prefix=prefix, suffix=suffix):
+                    rules.write_text(prefix + 'prevent_network_dsstore' + suffix)
+                    with self.plan(['prevent-network-dsstore']) as plan:
+                        plan.preview()
+                        plan.apply()
+                    self.assertFalse((self.home / 'defaults-writes').exists())
 
 
 if __name__ == '__main__':

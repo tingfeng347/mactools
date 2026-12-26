@@ -77,6 +77,8 @@ Install Homebrew separately using its [official instructions](https://brew.sh). 
 
 The standalone installer tries GitHub Raw and then jsDelivr, downloading and validating the full payload before deployment. Override download bases with `MACTOOLS_DOWNLOAD_BASES` (space separated).
 
+Keep `.mactools-install.json` in the install directory. Check conflicts with `bash install.sh --dry-run` before upgrading. Back up unmanaged or modified files before using `--replace-existing`. A piped install always downloads its payload. Legacy installs without a manifest require the same conflict review. The scripts lock the destination during changes. Uninstall checks file identities and hashes, preserves modified or replaced files and leaves commands intact if the manifest is missing.
+
 ### Script uninstall
 
 ```bash
@@ -191,7 +193,9 @@ Keyboard hints and column headings appear on separate lines. Types use `formula`
 | `Ctrl+/` | Show / hide package details |
 | `Esc` | Exit and stop background package queries |
 
-`macr` places native applications first with yellow `app` labels and white names. Homebrew `cask` / `formula` colors remain blue or purple. An app installed by a cask is shown once when the cask artifact's absolute target exactly matches the app bundle; the native `app` row remains available for leftover cleanup and keeps the cask token as a dim search alias, so `cc-switch` still matches it, while casks without a matching app bundle still appear separately. Application removal reuses Mole source and previews bundles and leftovers before confirmation. It then asks whether to clean the leftovers (kept by default); `--clean-leftovers` cleans them directly and `--keep-leftovers` always keeps them. Personal preferences and support data are kept by default; `--app-data` includes them in the cleanup scope. Native files move to Trash; Homebrew apps use `brew uninstall --cask`. Selecting both views of one app uninstalls it once. A build counts as App Store–installed only when the bundle carries `Contents/_MASReceipt/receipt`; `maci` checks that before installing a cask and skips one whose app is already installed from the App Store, so a second copy is never installed. Apps from the App Store or owned by root are named after the preview with the administrator authorization they need, the apply step asks for the sudo password, and a noninteractive run says to use `sudo` or delete from Launchpad / Finder instead. Any need for administrator access or quitting a running app is shown in the preview and acted on after confirmation. Explicit `--formula` / `--cask` filters select Homebrew packages; `--apps` selects native apps and can be combined with either filter.
+`macr` lists native apps first. A cask merges with an app only when the absolute bundle path identifies a unique owner. Search by app name, short token or full tap name after the inventory loads. Combine `--apps` with `--formula` or `--cask` as needed. `maci` skips confirmed App Store duplicates and warns when lookup fails.
+
+Native apps move to Trash. The preview checks parent directory permissions. Store receipts and root ownership alone do not require administrator privileges. Homebrew removes its own casks once each. The preview shows required permissions and running apps before confirmation. `--app-data` includes personal preferences and support data. Executing with `--app-data --yes` requires `--clean-leftovers`. Use `--keep-leftovers` without `--app-data` to preserve leftovers.
 
 `maci`, `macu` and `macr` first show a list snapshot from the last 24 hours, then refresh it in the background without restarting the selector. After an install, remove, or update runs, only the affected rows are patched in place: removed packages are dropped from the snapshot and installed or upgraded packages get their real version, so the rest of the cache stays warm and the next run is still fast. A snapshot is discarded and rebuilt live only when it is expired, corrupt, or cannot be patched safely. First use still loads live data. Search and selection remain available during refresh; recent fzf versions retain selected packages. Pressing Enter early waits for the refresh to verify the selection. Removed packages and updates no longer needed are skipped; cached state never authorizes a package change. Single-type `--formula` / `--cask` selectors can reuse a combined snapshot, and live queries request only the required type. Switching details cancels the old preview query to avoid accumulating background work. Name catalogs are cached for one hour; `Ctrl+R` forces a catalog refresh. Cache defaults to `~/Library/Caches/mactools` and respects `XDG_CACHE_HOME`. `--list` always uses live state. `--list` and `--dry-run` neither write mactools cache nor change packages.
 
@@ -242,7 +246,8 @@ Select from the following actions, then preview and confirm:
 | `rust-cache` / `jvm-cache` / `frontend-cache` / `ruby-cache` | Rust, Gradle, frontend build and Ruby / Perl caches |
 | `cloud-cli-cache` / `build-tools-cache` / `language-cache` | Cloud CLI, build, CI, shell and other language-tool caches |
 | `ai-cache` / `editor-cache` | AI tool superseded versions and caches, editor caches and logs |
-| `xcode-extra` | Xcode documentation caches and eligible XCTest devices |
+| `orphan-browsers` | Orphaned Playwright browser processes. `ai-cache` never signals processes. |
+| `xcode-extra` | Eligible XCTest devices only. System documentation caches are skipped. |
 | `project-cache` | Rebuildable project caches, with tracked-file and nested-repository guards |
 | `project-artifacts` | Dependencies and build output inactive for at least 7 days and passing activity/content checks |
 | `installers` | Installer DMG, PKG, ISO, XIP and similar files under home; ZIPs must contain installer content |
@@ -255,6 +260,8 @@ Select from the following actions, then preview and confirm:
 | `mobile-cache` / `toolbox-cache` / `nix-garbage` | Unavailable simulators and device support, old Toolbox versions and dead Nix store paths |
 | `local-snapshots` / `system-updates` / `large-files` | Review snapshots, update staging and large files without automatic deletion |
 | `periodic-maintenance` / `disk-verify` | System periodic tasks and filesystem verification; disk verification requires `MOLE_ENABLE_DISK_VERIFY=1` |
+
+For unattended cleanup, pass one exact category ID, such as `macc pip-cache --yes`. A search term or an empty selection cannot authorize cleanup. Replaced cache directories require another preview. Failures return a nonzero status.
 
 Homebrew uses its native `--dry-run`. Developer-cache previews only query paths and perform a bounded size scan; they never invoke cleanup commands. Sizes show current cache totals, not estimated savings. Missing optional tools show `SKIP`. Future installs or builds may recreate caches; stop Xcode builds before cleaning DerivedData.
 
@@ -285,13 +292,13 @@ Reuses Mole's 19 optimization tasks without a separate `mo` installation. The se
 | `cache-refresh` / `saved-state-cleanup` | Refresh QuickLook and icon caches; remove app states older than 30 days |
 | `fix-broken-configs` / `shared-file-list-repair` | Repair corrupted preferences and eligible Finder shared lists; preserve recent-document data |
 | `network-optimization` / `network-stack-optimize` | Refresh DNS, routing and ARP caches; may briefly reconnect networking; retains VPN checks |
-| `sqlite-vacuum` | Compact Mail, Safari and Messages databases; skip running apps |
+| `sqlite-vacuum` | Compact eligible databases of closed apps. Skip protected Mail indexes. |
 | `prevent-network-dsstore` / `legacy-overrides-audit` | Set persistent Finder preferences for network/external volumes; audit old hidden overrides |
 | `disk-permissions-repair` | Detect and repair user-directory permissions using upstream rules |
 | `spotlight-index-optimize` / `spotlight-orphan-rules-cleanup` | Rebuild Spotlight indexes when needed; remove orphaned app search rules |
 | `periodic-maintenance` / `disk-verify` | Run supported maintenance; explicitly enabled filesystem verification does not repair disks |
 | `login-items-audit` / `launch-agents-cleanup` | Audit broken login items and LaunchAgents, retaining upstream report-only behavior |
-| `quarantine-cleanup` / `notification-cleanup` / `coreduet-cleanup` | Process download tracking, old notifications and usage records using upstream rules |
+| `quarantine-cleanup` / `notification-cleanup` / `coreduet-cleanup` | Skip protected download history. Clean eligible old notifications and usage records. |
 
 Details and the final preview explain persistent preference changes, history processing and service refreshes. Filesystem verification requires `MOLE_ENABLE_DISK_VERIFY=1`. Detailed diagnostics retain upstream wording. See [Mole integration](MOLE.md) for source and protection details.
 
@@ -315,7 +322,7 @@ macm test --mirror official --mirror tuna --timeout 5 --limit 4
 macm test --mirror https://your-mirror.example/homebrew-bottles
 ```
 
-Custom mirrors must provide standard Homebrew bottle paths. Automatic switching also requires Homebrew API endpoints under `/api`.
+Custom mirrors must provide standard Homebrew bottle paths. Automatic switching also requires Homebrew API endpoints under `/api`. Automatic selection checks API metadata in speed order among checksum-verified candidates. All candidates share one API verification timeout. If all fail, the configuration remains intact.
 
 Mirror switching writes a shell-specific snippet without editing shell startup files: bash/zsh use `~/.config/mactools/mirrors.sh`, and fish uses `~/.config/mactools/mirrors.fish`. After completion, the command displays the `source` command for your current terminal:
 
@@ -364,11 +371,13 @@ Homebrew installations are identified by their actual target files, Formula/Cask
 
 AI status, version and connectivity checks run for up to four tools concurrently, with results displayed in request order. Download endpoint checks read only the first 1 KiB. Plain `status` and `doctor --offline` make no network queries; installation, updates and removal still run sequentially.
 
+Review the full path before removing a copy. Managed aliases of one native binary appear together. Other versions and unknown files in shared runtime directories are preserved. A changed launcher, binary or manager requires a new preview.
+
 ## Shell completion
 
 ```bash
 # Bash
-source <(ma completion bash)
+eval "$(ma completion bash)"
 
 # Zsh
 autoload -Uz compinit && compinit
@@ -378,7 +387,7 @@ source <(ma completion zsh)
 ma completion fish | source
 ```
 
-Completion covers `ma` and all eight shortcuts, without network queries during completion.
+Completion covers `ma` and all nine shortcuts, without network queries during completion.
 
 ## Development and validation
 

@@ -3,6 +3,7 @@
 import json
 import os
 import shlex
+import socket
 import subprocess
 import tempfile
 import time
@@ -28,23 +29,49 @@ def fetch(url, timeout=10, limit=4 * 1024 * 1024, headers=None, partial=False):
     request = urllib.request.Request(
         url, headers={"User-Agent": "mactools/1", **(headers or {})}
     )
-    started = time.monotonic()
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError('download timed out')
+        return seconds
+
     with urllib.request.urlopen(request, timeout=timeout) as response:
         if (
             parsed.scheme == "https"
             and urllib.parse.urlsplit(response.url).scheme != "https"
         ):
             raise ValueError("HTTPS download redirected to insecure transport")
+        # HTTPResponse.read(n) can wait for n bytes while a slow peer keeps
+        # resetting the socket's inactivity timer. read1 yields after one
+        # buffered read. Limit each blocking read to the remaining budget.
+        read_once = getattr(response, 'read1', response.read)
+
+        def read(size):
+            budget = remaining()
+            raw = getattr(getattr(response, 'fp', None), 'raw', None)
+            sock = getattr(raw, '_sock', None)
+            if sock is not None:
+                sock.settimeout(budget)
+            try:
+                chunk = read_once(size)
+            except socket.timeout as error:
+                raise TimeoutError('download timed out') from error
+            remaining()
+            return chunk
+
         data = bytearray()
         while len(data) < limit:
-            if time.monotonic() - started > timeout:
-                raise TimeoutError("download timed out")
-            chunk = response.read(min(65536, limit - len(data)))
+            chunk = read(min(65536, limit - len(data)))
             if not chunk:
                 break
             data.extend(chunk)
-        if not partial and len(data) == limit and response.read(1):
+        if not partial and len(data) == limit and read(1):
             raise ValueError("download exceeded size limit")
+        if not partial and getattr(response, 'length', None):
+            raise OSError('incomplete download')
+        remaining()
         return bytes(data)
 
 

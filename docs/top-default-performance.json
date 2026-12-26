@@ -1,0 +1,28 @@
+{
+  "duration_seconds": 60,
+  "dimensions": "160x44",
+  "interval_seconds": 2.0,
+  "theme": "terminal",
+  "macmon_enabled": false,
+  "rss_mib_minute_averages": [
+    19.752
+  ],
+  "rss_mib_min": 18.015625,
+  "rss_mib_max": 22.515625,
+  "rss_mib_first": 22.15625,
+  "rss_mib_last": 18.234375,
+  "cpu_one_core_percent_average": 0.42942539157743415,
+  "keyboard_ms": [
+    0.7090410000003544,
+    0.8543750000029604,
+    0.614750000003994,
+    0.7335419999989767,
+    0.6294169999989663
+  ],
+  "keyboard_ms_max": 0.8543750000029604,
+  "included_child_pids": [],
+  "python": "3.9.6",
+  "machine": "arm64",
+  "term": "xterm-kitty",
+  "scope": "main process plus descendants; real curses UI"
+}

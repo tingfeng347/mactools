@@ -3,7 +3,6 @@
 
 import importlib
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -31,55 +30,52 @@ def language():
 
 
 def help_text():
-    output = text("""用法：ma <命令> [选项]
-
-  install   搜索并安装 Formula / Cask 软件 (maci)
-  remove    卸载软件、应用及其残留 (macr)
-  update    查看并更新软件 (macu)
-  doctor    环境、缓存与连通性检查 (macd)
-  clean     清理缓存、旧版本与无用依赖 (macc)
-  optimize  刷新系统缓存与服务，检查系统状态 (maco)
-  mirror    镜像测速、切换与恢复 (macm)
-  ai        AI 编程工具管理 (maca)
-  top       实时资源监控与进程管理 (mato)
-  setup     设置语言：ma setup zh|en
-  completion  输出 bash|zsh|fish 补全
-
-示例：ma install firefox；maci --formula wget；ma ai install --all --dry-run
-使用 ma <命令> --help 查看帮助。""", """Usage: ma <command> [options]
-
-  install   Search and install Formula / Cask packages (maci)
-  remove    Remove packages, applications and leftovers (macr)
-  update    Review and apply package updates (macu)
-  doctor    Check environment, caches and connectivity (macd)
-  clean     Clean caches, old versions and unused dependencies (macc)
-  optimize  Refresh system caches and services, review system health (maco)
-  mirror    Benchmark, switch and restore mirrors (macm)
-  ai        Manage AI coding tools (maca)
-  top       Monitor resources and manage processes (mato)
-  setup     Set language: ma setup zh|en
-  completion  Print bash|zsh|fish completion
-
-Examples: ma install firefox; maci --formula wget; ma ai install --all --dry-run
-Run ma <command> --help for command help.""")
-    if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb" or os.environ.get("NO_COLOR"):
-        return output
+    color = sys.stdout.isatty() and os.environ.get("TERM") != "dumb" and not os.environ.get("NO_COLOR")
 
     def paint(value, code):
-        return f"\033[{code}m{value}\033[0m"
+        return f"\033[{code}m{value}\033[0m" if color else value
 
-    lines = output.splitlines()
-    shortcut_pattern = r"\((" + "|".join(re.escape(alias) for alias in COMMANDS.values()) + r")\)"
-    for index, line in enumerate(lines):
-        if index == 0:
-            lines[index] = paint(line, "1;36")
-        elif line.startswith("  "):
-            line = re.sub(r"^(  )(\w+)", lambda m: m[1] + paint(m[2], "1;32"), line)
-            lines[index] = re.sub(shortcut_pattern, lambda m: "(" + paint(m[1], "33") + ")", line)
-        elif line.startswith(("示例：", "Examples:")):
-            lines[index] = paint(line, "36")
-        elif line:
-            lines[index] = paint(line, "2")
+    def command(value):
+        return paint(value, "1;36")
+
+    def shortcut(value):
+        return paint(value, "33")
+
+    descriptions = {
+        "install": text("搜索并安装 Formula / Cask 软件", "Search and install Formula / Cask packages"),
+        "remove": text("卸载软件、应用及其残留", "Remove packages, applications and leftovers"),
+        "update": text("查看并更新软件", "Review and apply package updates"),
+        "doctor": text("环境、缓存与连通性检查", "Check environment, caches and connectivity"),
+        "clean": text("清理缓存、旧版本与无用依赖", "Clean caches, old versions and unused dependencies"),
+        "optimize": text("刷新系统缓存与服务，检查系统状态", "Refresh system caches and services, review system health"),
+        "mirror": text("镜像测速、切换与恢复", "Benchmark, switch and restore mirrors"),
+        "ai": text("AI 编程工具管理", "Manage AI coding tools"),
+        "top": text("实时资源监控与进程管理", "Monitor resources and manage processes"),
+        "setup": text("设置语言：ma setup zh|en", "Set language: ma setup zh|en"),
+        "completion": text("输出 bash|zsh|fish 补全", "Print bash|zsh|fish completion"),
+    }
+    usage = paint(text("用法：", "Usage: "), "1")
+    lines = [usage + command("ma") + text(" <命令> [选项]", " <command> [options]"), ""]
+    name_width = max(map(len, descriptions))
+    alias_width = max(map(len, COMMANDS.values()))
+    for name, description in descriptions.items():
+        if name in ("doctor", "ai", "setup"):
+            lines.append("")
+        alias = COMMANDS.get(name, "")
+        # Pad before styling so escape sequences never affect alignment.
+        label = command(name.ljust(name_width))
+        key = shortcut(alias.ljust(alias_width)) if alias else " " * alias_width
+        lines.append(f"  {label}  {key}  {description}")
+
+    lines.extend([
+        "",
+        paint(text("示例", "Examples"), "1"),
+        f"  {command('ma install')} firefox",
+        f"  {shortcut(COMMANDS['install'])} --formula wget",
+        f"  {command('ma ai')} install --all --dry-run",
+        "",
+        paint(text("使用 ma <命令> --help 查看帮助。", "Run ma <command> --help for command help."), "2"),
+    ])
     return "\n".join(lines)
 
 
@@ -89,6 +85,8 @@ def completion(shell):
     from mactools_mole import mole_info
     from mactools_optimize import optimize_info
     optimize_actions = ' '.join(optimize_info())
+    mirror_options = 'json mirror timeout limit dry-run yes force config-dir state-dir shell help'
+    mirror_candidates = 'test auto restore ' + ' '.join('--' + opt for opt in mirror_options.split())
     clean_actions = ('formula-cache cask-cache autoremove brew-cache pip-cache npm-cache '
                      'pnpm-store uv-cache go-cache ccache xcode-derived ' + ' '.join(mole_info()))
     if shell == "bash":
@@ -106,7 +104,7 @@ def completion(shell):
         doctor) words="--formula --brew --cask --offline --timeout --help";;
         clean) words="''' + clean_actions + ''' --formula --brew --cask --dev --exact --list --dry-run --yes --timeout --help";;
         optimize) words="''' + optimize_actions + ''' --list --dry-run --yes --timeout --help";;
-        mirror) words="test auto restore --json --mirror --timeout --limit --dry-run --yes --force --config-dir --state-dir --help";;
+        mirror) words="''' + mirror_candidates + '''";;
         ai) words="install remove uninstall update status doctor codex claude opencode pi qodercn gemini qwen zcode --all --path --dry-run --yes --check --latest --offline --timeout --help";;
         top) words="--sort --search --min-memory --max-memory --user --theme --interval --interface --disk --no-macmon --json --samples --help";;
         setup) words="zh en --help";;
@@ -128,7 +126,7 @@ complete -F _mactools_complete ma maci macr macu macd macc maco macm maca mato''
         ma:completion) candidates=(bash zsh fish);;
         ma:ai|maca:*) candidates=(install remove uninstall update status doctor codex claude opencode pi qodercn gemini qwen zcode --all --path --dry-run --yes --check --latest --offline --timeout --help);;
         ma:top|mato:*) candidates=(--sort --search --min-memory --max-memory --user --theme --interval --interface --disk --no-macmon --json --samples --help);;
-        ma:mirror|macm:*) candidates=(test auto restore --json --mirror --timeout --limit --dry-run --yes --force --config-dir --state-dir --help);;
+        ma:mirror|macm:*) candidates=(''' + mirror_candidates + ''');;
         ma:doctor|macd:*) candidates=(--formula --brew --cask --offline --timeout --help);;
         ma:clean|macc:*) candidates=(''' + clean_actions + ''' --formula --brew --cask --dev --exact --list --dry-run --yes --timeout --help);;
         ma:optimize|maco:*) candidates=(''' + optimize_actions + ''' --list --dry-run --yes --timeout --help);;
@@ -154,7 +152,7 @@ compdef _mactools_complete ma maci macr macu macd macc maco macm maca mato''')
             "doctor": "formula brew cask offline timeout help",
             "clean": "formula brew cask dev exact list dry-run yes timeout help",
             "optimize": "list dry-run yes timeout help",
-            "mirror": "json mirror timeout limit dry-run yes force config-dir state-dir help",
+            "mirror": mirror_options,
             "ai": "all path dry-run yes check latest offline timeout help",
             "top": "sort search min-memory max-memory user theme interval interface disk no-macmon json samples help",
         }

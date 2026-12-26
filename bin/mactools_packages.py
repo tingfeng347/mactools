@@ -1,6 +1,7 @@
 """Homebrew formula/cask selectors. Queries are bounded; actions keep native prompts."""
 
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 import json
@@ -151,6 +152,8 @@ def store_duplicate_casks(queries, casks, timeout):
             if app.store:
                 store.setdefault(app_name_key(app.name), app.name)
     except (OSError, ValueError):
+        print(text('警告：无法读取 App Store 清单，请检查是否已安装同名应用。',
+                   'Warning: App Store inventory unavailable. Check for existing copies.'), file=sys.stderr)
         return {}
     if not store:
         return {}
@@ -161,6 +164,8 @@ def store_duplicate_casks(queries, casks, timeout):
                                               package_name(row.name)))
             items = inventory_items(data, 'casks')
         except (BrewError, ValueError, TypeError):
+            print(text(f'警告：无法核对 {row.name} 的 App Store 副本。',
+                       f'Warning: could not check for an App Store copy of {row.name}.'), file=sys.stderr)
             continue
         for item in items:
             for path in cask_app_paths(item):
@@ -214,6 +219,8 @@ class Row:
     # Local-only search hint: the owning cask token of a managed app. It keeps
     # the merged app row searchable without bringing the duplicate cask back.
     search_alias: str = field(default="", compare=False, repr=False)
+    # A catalog cache hit can help display a name, never authorize installing it.
+    cached_name: bool = field(default=False, compare=False, repr=False)
 
     def line(self):
         return "\t".join((self.source, self.name, clean(self.current), clean(self.target)))
@@ -228,11 +235,14 @@ class Row:
         label = clean(self.display_name or self.name)
         alias = clean(self.search_alias)
         suffix = ''
-        # Only show a complete token: fzf matches this field, so a clipped
-        # alias would look searchable while failing its own query.
-        if (alias and alias.casefold() != label.casefold()
-                and display_width(alias) <= name_width - display_width(label) - 3):
-            suffix = ' · ' + alias
+        # On narrow terminals use a trailing searchable field so the token
+        # stays intact without displacing the installed-version column.
+        overflow = ''
+        if alias and alias.casefold() != label.casefold():
+            if display_width(alias) <= name_width - display_width(label) - 3:
+                suffix = ' · ' + alias
+            else:
+                overflow = alias
         colored = not os.environ.get('NO_COLOR') and os.environ.get('TERM') != 'dumb'
         installed = self.current != '-'
         check = '✓' if installed else ' '
@@ -258,6 +268,8 @@ class Row:
         columns = [kind, name, installed_version]
         if action == "update":
             columns.append(clip_cell(clean(self.target), version_width))
+        elif overflow:
+            columns.append(f'\033[38;5;243m{overflow}\033[0m' if colored else overflow)
         return self.line() + "\t" + "\t".join(columns)
 
     @classmethod
@@ -296,12 +308,12 @@ class Queries:
             try:
                 output, errors = process.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired:
-                self.stop(process)
+                self._cancel(process)
                 process.communicate()
                 raise BrewError(text("Homebrew 查询超时", "Homebrew query timed out"), 124)
             except BaseException:
                 # Preview cancellation must reap its detached brew process too.
-                self.stop(process)
+                self._cancel(process)
                 process.communicate()
                 raise
             if process.returncode:
@@ -310,6 +322,14 @@ class Queries:
         finally:
             with self.lock:
                 self.processes.discard(process)
+
+    def _cancel(self, process):
+        # Either the worker timing out or fzf closing owns the stop, never both.
+        with self.lock:
+            if process not in self.processes:
+                return
+            self.processes.remove(process)
+        self.stop(process)
 
     @staticmethod
     def stop(process):
@@ -334,28 +354,38 @@ class Queries:
                 os.killpg(process.pid, sig)
             except ProcessLookupError:
                 pass
-            except PermissionError:
-                # The child can exit between poll() and killpg(). Do not hide
-                # a genuine permission error while our query is still alive.
+            except PermissionError as error:
+                # poll() is nonblocking while communicate() owns waitpid.
+                # Give that worker a bounded chance to reap a finished child.
                 if process.poll() is None:
-                    raise
+                    try:
+                        process.wait(timeout=0.1)
+                    except subprocess.TimeoutExpired:
+                        raise error from None
 
         try:
             signal_group(signal.SIGTERM)
             process.wait(timeout=0.3)
         except (subprocess.TimeoutExpired, ProcessLookupError):
             pass
-        finally:
-            # A wrapper may exit before children that still hold stdout/stderr.
-            # Kill the remaining group before communicate() drains those pipes.
-            signal_group(signal.SIGKILL)
+        # A wrapper may exit before children that still hold stdout/stderr.
+        # Kill the remaining group before communicate() drains those pipes.
+        signal_group(signal.SIGKILL)
 
     def close(self):
         with self.lock:
             self.cancelled = True
             processes = list(self.processes)
+        error = None
         for process in processes:
-            self.stop(process)
+            try:
+                self._cancel(process)
+            except OSError as exc:
+                # Still release every other process before reporting failure.
+                if error is None:
+                    error = exc
+        if error is not None:
+            raise error
 
 
 def versions(value):
@@ -411,13 +441,18 @@ def inventory_items(data, key):
     return items
 
 
+def valid_cache_time(stamp):
+    # Compare before subtracting. A large JSON integer may not fit in a float.
+    return type(stamp) in (int, float) and 0 <= stamp <= time.time()
+
+
 def cached_catalog(path, brew):
     try:
         payload = json.loads(path.read_text())
         if not isinstance(payload, dict) or payload.get("brew") != brew:
             return None
         names, timestamp = payload["names"], payload["time"]
-        if not isinstance(names, list) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+        if not isinstance(names, list) or not valid_cache_time(timestamp):
             return None
         return [package_name(name) for name in names], timestamp
     except (OSError, ValueError, TypeError, KeyError):
@@ -473,23 +508,41 @@ def json_inventory(queries, action, sources, app_owners=None):
     return result
 
 
-def catalog(queries, source, refresh=False, writable=True):
-    """Cache names only: installation state is always queried live, never cached."""
+def load_catalog(queries, source, refresh=False, writable=True):
+    """Return the names and whether they still need a live check."""
     path = cache_dir() / ("packages-" + source + ".json")
-    payload = cached_catalog(path, queries.brew)
+    payload = None if refresh else cached_catalog(path, queries.brew)
     cached = payload[0] if payload is not None else None
-    if payload is not None and not refresh and time.time() - payload[1] < CACHE_SECONDS:
-        return cached
+    if payload is not None and 0 <= time.time() - payload[1] < CACHE_SECONDS:
+        return cached, True
     try:
         names = sorted(set(package_name(n) for n in queries.capture("formulae" if source == "formula" else "casks").splitlines() if n.strip()))
     except (BrewError, ValueError):
-        if cached is not None and not refresh:
+        if cached is not None:
             print(text("警告：目录刷新失败，使用已有缓存。", "Warning: catalog refresh failed; using cached names."), file=sys.stderr)
-            return cached
+            return cached, True
         raise
     if writable:
         save_json(path, {"brew": queries.brew, "time": time.time(), "names": names})
-    return names
+    return names, False
+
+
+def catalog(queries, source, refresh=False, writable=True):
+    return load_catalog(queries, source, refresh, writable)[0]
+
+
+def verify_install_names(queries, selected, writable):
+    """Refresh only sources whose selected names came from the name cache."""
+    sources = {row.source for row in selected if row.cached_name}
+    live = {source: set(catalog(queries, source, refresh=True, writable=writable))
+            for source in sorted(sources)}
+    result = []
+    for row in selected:
+        if row.cached_name and row.name not in live[row.source]:
+            print(text('跳过已下架的软件：', 'Skipping unavailable package: ') + row.name, file=sys.stderr)
+        else:
+            result.append(row)
+    return result
 
 
 def native_rows(opts):
@@ -506,33 +559,27 @@ def native_rows(opts):
     return rows
 
 
-def rows(queries, opts):
-    # Native applications appear before any slower Homebrew inventory query.
-    native = list(native_rows(opts))
-    yield from native
+def rows(queries, opts, native=None):
+    if native is None:
+        native = list(native_rows(opts))
     if not opts.sources:
+        yield from native
         return
     app_owners = {}
     installed = json_inventory(queries, opts.action, opts.sources, app_owners)
-    if native and app_owners:
-        # Prefer the native row for a Homebrew-managed app: it carries the
-        # Mole leftover selection and removes the cask registration itself.
-        # Only an exact absolute artifact target can suppress the cask row;
-        # ambiguous ownership keeps both rows and is rejected at preview.
-        present = {app_path_key(row.app_path) for row in native} - {''}
-        owned = {identity for path, identities in app_owners.items()
-                 if path in present and len(identities) == 1
-                 for identity in identities}
-        if owned:
-            installed = [row for row in installed if not
-                         (row.source == 'cask'
-                          and cask_identity(queries.brew, row.name) in owned)]
-    # Remember the token of every managed app so the next maci/macr run can
-    # keep the merged row searchable without another Homebrew inventory.
-    if opts.action != 'update' and 'cask' in opts.sources and not (opts.list or opts.dry_run):
-        save_app_alias_map({path: next(iter(identities))[1]
-                            for path, identities in app_owners.items()
-                            if len(identities) == 1})
+    if opts.action == 'remove' and 'cask' in opts.sources:
+        # Only a unique absolute artifact target is evidence of ownership.
+        # Replace even stale aliases with the new mapping, including misses.
+        aliases = {path: next(iter(owners))[1] for path, owners in app_owners.items()
+                   if len(owners) == 1}
+        native = [replace(row, search_alias=aliases.get(app_path_key(row.app_path), ''))
+                  for row in native]
+        owned = {row.search_alias for row in native if row.search_alias}
+        installed = [row for row in installed if row.source != 'cask' or
+                     cask_identity(queries.brew, row.name)[1] not in owned]
+        if not (opts.list or opts.dry_run or queries.cancelled):
+            save_app_alias_map(aliases)
+    yield from native
     if opts.action != "install":
         yield from sorted(installed, key=lambda row: (row.source, row.name))
         return
@@ -540,12 +587,15 @@ def rows(queries, opts):
     # Installed rows arrive before potentially slow catalog enumeration.
     yield from sorted(installed, key=lambda row: (row.source, row.name))
     with ThreadPoolExecutor(max_workers=len(opts.sources)) as pool:
-        futures = {pool.submit(catalog, queries, source, opts.refresh, not (opts.list or opts.dry_run)): source for source in opts.sources}
+        readonly = opts.list or opts.dry_run
+        futures = {pool.submit(load_catalog, queries, source, opts.refresh or readonly, not readonly): source
+                   for source in opts.sources}
         for future in as_completed(futures):
             source = futures[future]
-            for name in future.result():
+            names, cached = future.result()
+            for name in names:
                 if (source, name) not in known:
-                    known[(source, name)] = Row(source, name)
+                    known[(source, name)] = Row(source, name, cached_name=cached)
                     yield known[(source, name)]
 
 
@@ -567,41 +617,6 @@ def selector_cache_path(action, sources=None):
     return cache_dir() / ('selector-' + action + suffix + '.json')
 
 
-def selector_name_key(value):
-    return ''.join(char for char in str(value).casefold() if char.isalnum())
-
-
-def drop_legacy_duplicate_casks(result, action):
-    """Keep old snapshots visually clean until the live refresh replaces them.
-
-    Snapshot rows carry no artifact targets. A unique normalized app/cask name
-    pair is a display-only hint here; selection is still revalidated against
-    the live inventory before any mutation.
-    """
-    if action != 'remove':
-        return result
-    apps, casks = {}, {}
-    for row in result:
-        key = (selector_name_key(row.display_name or row.name)
-               if row.source == 'app'
-               else selector_name_key(row.name.rsplit('/', 1)[-1]))
-        if key:
-            (apps if row.source == 'app' else casks).setdefault(key, []).append(row)
-    drop = {}
-    for key, found in casks.items():
-        owners = apps.get(key, ())
-        if len(found) == 1 and len(owners) == 1:
-            drop[found[0]] = owners[0]
-    if not drop:
-        return list(result)
-    # The hidden cask token stays searchable as the app row's alias, so a
-    # legacy snapshot keeps the same query behavior as the refreshed one.
-    hints = {app.name: cask.name.rsplit('/', 1)[-1] for cask, app in drop.items()}
-    return [replace(row, search_alias=hints[row.name])
-            if row.source == 'app' and row.name in hints and not row.search_alias else row
-            for row in result if row not in drop]
-
-
 def cached_selector(queries, opts):
     paths = dict.fromkeys([selector_cache_path(opts.action, opts.sources), selector_cache_path(opts.action)])
     for path in paths:
@@ -611,7 +626,7 @@ def cached_selector(queries, opts):
             if (payload.get('brew') != queries.brew
                     or sources not in ([], ['formula'], ['cask'], ['formula', 'cask'])
                     or not set(opts.sources).issubset(sources)
-                    or not isinstance(stamp, (int, float)) or not math.isfinite(stamp)
+                    or not valid_cache_time(stamp)
                     or not 0 <= time.time() - stamp < SELECTOR_CACHE_SECONDS):
                 continue
             result = []
@@ -636,7 +651,9 @@ def cached_selector(queries, opts):
                     raise ValueError('Invalid cached installation state')
                 if row.source in opts.sources:
                     result.append(row)
-            return drop_legacy_duplicate_casks(result, opts.action)
+            # Legacy snapshots contain no artifact paths. Keep every row
+            # until the live inventory proves a unique cask owner.
+            return result
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             continue
     return None
@@ -661,15 +678,7 @@ def save_selector(queries, opts, result):
     if opts.list or opts.dry_run or queries.cancelled:
         return
     try:
-        aliases = (app_alias_map()
-                   if 'cask' in opts.sources and opts.action != 'update' else None)
-        apps = []
-        for row in result:
-            if row.source != 'app':
-                continue
-            if aliases is not None and row.app_path:
-                row = replace(row, search_alias=aliases.get(app_path_key(row.app_path), ''))
-            apps.append(app_selector_entry(row))
+        apps = [app_selector_entry(row) for row in result if row.source == 'app']
         save_selector_payload(selector_cache_path(opts.action, opts.sources), {
             'brew': queries.brew, 'sources': opts.sources, 'time': time.time(),
             'rows': [row.line() for row in result if row.source != 'app'],
@@ -698,7 +707,7 @@ def selector_cache_action(path):
 
 
 def installed_selection_versions(queries, selected):
-    """Read only the versions of packages just installed, never a full inventory."""
+    """Return only unambiguous versions, in one local lookup per source."""
     wanted = {}
     for row in selected:
         if row.source in ('formula', 'cask'):
@@ -708,20 +717,31 @@ def installed_selection_versions(queries, selected):
         names = wanted.get(source)
         if not names:
             continue
-        output = queries.capture('list', '--versions', flag, *names)
+        try:
+            output = queries.capture('list', '--versions', flag, *names)
+        except (BrewError, OSError, ValueError):
+            continue
         parsed = {}
+        aliases = Counter(name.rsplit('/', 1)[-1] for name in names)
+        returned = Counter()
         for line in output.splitlines():
             parts = line.split()
             if len(parts) < 2:
                 continue
-            version = clean(parts[-1])
-            parsed[parts[0]] = version
-            parsed[parts[0].rsplit('/', 1)[-1]] = version
+            token = parts[0]
+            returned[token.rsplit('/', 1)[-1]] += 1
+            parsed[token] = clean(parts[-1]) if token not in parsed else None
         for name in names:
-            version = parsed.get(name) or parsed.get(name.rsplit('/', 1)[-1])
-            if not version:
-                raise ValueError(text('无法确认安装后的版本', 'Could not confirm the installed version'))
-            result[(source, name)] = version
+            short = name.rsplit('/', 1)[-1]
+            version = parsed.get(name)
+            # Some brew versions omit the tap. Never share a bare token
+            # between two different tap-qualified requests or responses.
+            if aliases[short] == returned[short] == 1:
+                version = version or parsed.get(short)
+            elif name == short:
+                version = None
+            if version and version != '-':
+                result[(source, name)] = version
     return result
 
 
@@ -753,6 +773,13 @@ def patch_selector_cache(queries, action, selected, removed_casks=()):
     removed_cask_ids = {cask_identity(brew, token) for brew, token in removed_casks}
     versions = None
 
+    def actual_versions():
+        nonlocal versions
+        if versions is None:
+            # One batched local lookup per source, shared by all snapshots.
+            versions = installed_selection_versions(queries, selected)
+        return versions
+
     for path in paths:
         cache_action = selector_cache_action(path)
         try:
@@ -768,7 +795,7 @@ def patch_selector_cache(queries, action, selected, removed_casks=()):
             if not isinstance(snapshot_brew, str):
                 raise ValueError('Invalid selector cache Homebrew')
             stamp = payload.get('time')
-            if (not isinstance(stamp, (int, float)) or not math.isfinite(stamp)
+            if (not valid_cache_time(stamp)
                     or not 0 <= now - stamp < SELECTOR_CACHE_SECONDS):
                 # An expired snapshot is rebuilt live on the next start anyway.
                 continue
@@ -776,9 +803,6 @@ def patch_selector_cache(queries, action, selected, removed_casks=()):
             if (not isinstance(rows, list) or not isinstance(apps, list)
                     or not isinstance(sources, list)):
                 raise ValueError('Invalid selector cache')
-            if action == 'install' and versions is None:
-                # One short local query, never a full inventory scan.
-                versions = installed_selection_versions(queries, selected)
             changed = False
             updated_rows = []
             present = set()
@@ -804,23 +828,30 @@ def patch_selector_cache(queries, action, selected, removed_casks=()):
                     # Remove/update selectors must not keep the package at all.
                     continue
                 if found is not None:
-                    new_row = None
-                    if action == 'update' and found.target != '-':
-                        new_row = Row(row.source, row.name, found.target, row.target)
-                    elif action == 'install':
-                        version = versions.get((found.source, found.name))
-                        if version:
-                            new_row = Row(row.source, row.name, version, row.target)
-                    if new_row is not None and new_row.line() != line:
-                        row, changed = new_row, True
+                    version = actual_versions()[(found.source, found.name)]
+                    target = row.target
+                    if cache_action == 'update':
+                        if action == 'update':
+                            target = found.target
+                        comparison = 0 if version == target else numeric_version_compare(version, target)
+                        if comparison is None:
+                            raise ValueError('Cannot verify outdated status for this version format')
+                        if comparison >= 0:
+                            changed = True
+                            continue
+                    row = Row(row.source, row.name, version, target)
+                    changed = changed or row.line() != line
                 updated_rows.append(row.line())
                 present.add((row.source, row.name))
             if action == 'install' and cache_action == 'remove':
                 # The remove selector must also know about packages installed now.
-                for key, version in versions.items():
+                for item in selected:
+                    key = (item.source, item.name)
                     if key in present or key[0] not in sources:
                         continue
+                    version = actual_versions()[key]
                     updated_rows.append(Row(key[0], key[1], version, '-').line())
+                    present.add(key)
                     changed = True
             updated_apps = []
             for entry in apps:
@@ -886,7 +917,8 @@ def select(queries, opts):
         if opts.action == 'update':
             headings += ' ' + cell(text('可更新至', 'Available version'), version_width)
         header = text('Tab 多选  Enter 确认  Ctrl+R 刷新  Ctrl+E 匹配  Ctrl+/ 详情  Esc 退出', 'Tab select  Enter confirm  Ctrl+R refresh  Ctrl+E match  Ctrl+/ details  Esc exit') + '\n\n' + headings.rstrip()
-        argv = [fzf, '--ansi', '--multi', '--delimiter=\t', '--nth=2', '--with-nth=5..', '--tabstop=1',
+        search = '--nth=2,4' if getattr(opts, 'include_apps', False) else '--nth=2'
+        argv = [fzf, '--ansi', '--multi', '--delimiter=\t', search, '--with-nth=5..', '--tabstop=1',
                 '--print-query', '--expect=ctrl-e,ctrl-r', '--query=' + query,
                 '--height=95%', '--layout=reverse', '--border', '--tiebreak=index', '--info=hidden',
                 '--preview=' + preview, '--preview-window=right:30%:wrap:<30(down:35%:wrap)',
@@ -903,9 +935,13 @@ def select(queries, opts):
         env.pop('FZF_DEFAULT_OPTS_FILE', None)
         env['SHELL'] = '/bin/sh'
         cached = cached_selector(queries, opts)
+        # On a cold start stream native apps as a provisional snapshot, then
+        # reload them with aliases after the slower Homebrew query finishes.
+        cold_apps = cached is None and getattr(opts, 'include_apps', False) and 'cask' in opts.sources
+        reload_rows = cached is not None or cold_apps
         temporary = tempfile.TemporaryDirectory(prefix='ma-selector-')
         ready = Path(temporary.name) / 'rows'
-        if cached is not None:
+        if reload_rows:
             reload = shlex.join([sys.executable, str(Path(__file__).resolve()), '--wait-snapshot', str(ready), str(opts.timeout * 3 + 5)])
             argv += ['--bind=load:unbind(load)+reload-sync:' + reload, *fzf_identity_options(fzf, env)]
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
@@ -918,27 +954,31 @@ def select(queries, opts):
             return line
 
         def produce():
+            initial = cached
             try:
                 fresh_lines = []
-                if cached is not None:
-                    for index, row in enumerate(cached):
+                native = list(native_rows(opts)) if cold_apps else None
+                if native:
+                    initial = native
+                if initial is not None:
+                    for index, row in enumerate(initial):
                         process.stdin.write(render(row) + '\n')
                         if index % 128 == 0:
                             process.stdin.flush()
                     process.stdin.close()
                 fresh = []
-                for index, row in enumerate(rows(queries, opts)):
+                for index, row in enumerate(rows(queries, opts, native)):
                     fresh.append(row)
                     line = render(row)
-                    if cached is not None:
+                    if reload_rows:
                         fresh_lines.append(line + '\n')
                     emitted[(row.source, row.name)] = row
-                    if cached is None:
+                    if initial is None:
                         process.stdin.write(line + '\n')
                         if index % 128 == 0:
                             process.stdin.flush()
                 if not queries.cancelled:
-                    if cached is not None:
+                    if reload_rows:
                         atomic_write(ready, ''.join(fresh_lines).encode())
                     save_selector(queries, opts, fresh)
                     completed.set()
@@ -948,8 +988,8 @@ def select(queries, opts):
                 if not queries.cancelled:
                     errors.append(error)
                     print(str(error), file=sys.stderr)
-                    if cached is not None:
-                        atomic_write(ready, ''.join(row.selector_line(opts.action, widths) + '\n' for row in cached).encode())
+                    if reload_rows:
+                        atomic_write(ready, ''.join(row.selector_line(opts.action, widths) + '\n' for row in initial or ()).encode())
             finally:
                 try:
                     if not process.stdin.closed:
@@ -965,7 +1005,7 @@ def select(queries, opts):
             status = process.wait()
             fields = output.splitlines()
             accepted = status == 0 and len(fields) > 2 and fields[1] == ''
-            if cached is not None and accepted and not completed.is_set():
+            if reload_rows and accepted and not completed.is_set():
                 print(text('正在核对所选软件的最新状态…', 'Checking the selected packages against current state…'), file=sys.stderr)
                 # Reuse the refresh already in flight instead of cancelling and
                 # launching the same expensive inventory queries a second time.
@@ -1003,7 +1043,7 @@ def select(queries, opts):
             actual = emitted.get((row.source, row.name), row)
             if actual not in selected:
                 selected.append(actual)
-        if cached is not None and selected:
+        if reload_rows and selected:
             if not completed.is_set():
                 # Enter may beat the refresh. Cache never authorizes a mutation.
                 fresh_queries = Queries(queries.brew, opts.timeout)
@@ -1036,7 +1076,7 @@ def parser():
     result.add_argument("--formula", "--brew", action="store_true", help=text("选择 formula，可与 --cask 组合", "Select formulae; combine with --cask"))
     result.add_argument("--cask", action="store_true", help=text("选择 cask", "Select casks"))
     result.add_argument("--apps", action="store_true", help=text("仅 remove：只列本机应用及其残留，可与 --cask 组合", "remove only: native applications; combine with --cask if needed"))
-    result.add_argument("--app-data", action="store_true", help=text("仅 remove：同时移除应用个人数据，预览后确认", "remove only: include personal app data after preview and confirmation"))
+    result.add_argument("--app-data", action="store_true", help=text("仅 remove：预览含个人数据的残留。自动清理须加 --clean-leftovers", "remove only: include personal data in preview; use --clean-leftovers to clean unattended"))
     leftovers = result.add_mutually_exclusive_group()
     leftovers.add_argument("--clean-leftovers", action="store_true", help=text("仅 remove：确认后同时清理预览中的残留", "remove only: clean previewed leftovers after confirmation"))
     leftovers.add_argument("--keep-leftovers", action="store_true", help=text("仅 remove：只卸载应用，保留预览中的残留", "remove only: uninstall apps and keep previewed leftovers"))
@@ -1050,6 +1090,15 @@ def parser():
     result.add_argument("--scan-timeout", type=float, default=120, metavar="SECONDS", help=text("仅 remove：每个应用残留扫描的超时（默认 120 秒）", "remove only: leftover scan timeout per app (default: 120 seconds)"))
     result.add_argument("query", nargs="*", help=text("软件名称查询", "Package name query"))
     return result
+
+
+def validate_leftovers(opts):
+    if opts.app_data and opts.keep_leftovers:
+        raise ValueError(text('--app-data 与 --keep-leftovers 不能同时使用',
+                              '--app-data cannot be combined with --keep-leftovers'))
+    if opts.app_data and opts.yes and not (opts.clean_leftovers or opts.dry_run or opts.list):
+        raise ValueError(text('--app-data 与 --yes 一起执行时需要显式指定 --clean-leftovers。',
+                              '--app-data with --yes requires explicit --clean-leftovers.'))
 
 
 def main(argv):
@@ -1067,9 +1116,7 @@ def main(argv):
     if (opts.clean_leftovers or opts.keep_leftovers) and opts.action != 'remove':
         raise ValueError(text('--clean-leftovers 和 --keep-leftovers 仅用于 remove',
                               '--clean-leftovers and --keep-leftovers require remove'))
-    if opts.app_data and opts.keep_leftovers:
-        raise ValueError(text('--app-data 与 --keep-leftovers 不能同时使用',
-                              '--app-data cannot be combined with --keep-leftovers'))
+    validate_leftovers(opts)
     explicit_sources = [source for source, enabled in (("formula", opts.formula), ("cask", opts.cask)) if enabled]
     opts.include_apps = opts.action == 'remove' and (opts.apps or not explicit_sources)
     if opts.app_data and not opts.include_apps:
@@ -1097,11 +1144,17 @@ def main(argv):
         if opts.list:
             query = " ".join(opts.query)
             for row in rows(queries, opts):
-                if matches(row.display_name or row.name, query, opts.exact):
+                if matches(row.display_name or row.name, query, opts.exact) or (
+                        row.search_alias and matches(row.search_alias, query, opts.exact)):
                     print('\t'.join((row.source, row.display_name, row.current, row.name))
                           if row.source == 'app' else row.line())
             return 0
         selected = select(queries, opts)
+        if not selected:
+            return 0
+        # select owns and closes its streaming queries on every fzf exit.
+        # Store checks and post-mutation reads need an independent lifetime.
+        queries = Queries(brew, opts.timeout)
         return execute_selection(brew, queries, opts, selected)
     except BrewError as error:
         print(str(error), file=sys.stderr)
@@ -1117,29 +1170,10 @@ def cask_identity(brew, token):
     return (os.path.realpath(brew), token[len(prefix):] if token.startswith(prefix) else token)
 
 
-def announce_admin(apps):
-    """Name the apps whose removal needs an administrator password."""
-    from mactools_apps import App, needs_admin
-    admin = [app for app in apps
-             if isinstance(app, App) and (app.store or needs_admin(app))]
-    if not admin:
-        return
-    for app in admin:
-        reason = text('App Store 安装', 'App Store install') if app.store else text('归 root 所有', 'owned by root')
-        print(text(f'注意：{app.name} 需要管理员授权才能删除（{reason}）。',
-                   f'Note: {app.name} needs administrator authorization to remove ({reason}).'),
-              file=sys.stderr)
-    if not os.isatty(0) and os.geteuid() != 0:
-        print(text('当前不是交互终端，sudo 无法提示密码；请改用 sudo 运行，或在启动台/Finder 中删除。',
-                   'Not an interactive terminal, so sudo cannot prompt for a password; '
-                   'run with sudo or delete from Launchpad/Finder instead.'), file=sys.stderr)
-    else:
-        print(text('执行时会请求 sudo 密码；不想提权可在启动台或 Finder 中删除。',
-                   'Apply will ask for the sudo password; delete from Launchpad or Finder '
-                   'instead if you prefer not to escalate.'), file=sys.stderr)
-
-
 def execute_selection(brew, queries, opts, selected):
+    validate_leftovers(opts)
+    if opts.action == 'install':
+        selected = verify_install_names(queries, selected, writable=not opts.dry_run)
     native = [row for row in selected if row.source == 'app']
     app_plan = None
     skipped = {}
@@ -1152,7 +1186,6 @@ def execute_selection(brew, queries, opts, selected):
             app_plan = AppUninstallPlan(apps, opts.timeout, with_data=opts.app_data,
                                        scan_timeout=opts.scan_timeout)
             app_plan.preview()
-            announce_admin(apps)
         # Mole's app uninstaller removes the cask registration itself. If both
         # views of one app were selected, run that uninstall just once.
         handled = {cask_identity(owner, token) for owner, token in app_plan.cask_identities} if app_plan else set()
@@ -1164,13 +1197,13 @@ def execute_selection(brew, queries, opts, selected):
             skipped = store_duplicate_casks(queries, [row for row in remaining
                                                       if row.source == 'cask'], opts.timeout)
             if skipped:
-                remaining = [row for row in remaining if row.name not in skipped]
+                remaining = [row for row in remaining if row.source != 'cask' or row.name not in skipped]
                 for name, store_name in sorted(skipped.items()):
                     print(text(f'跳过 {name}：{store_name} 已通过 App Store 安装，不重复安装。',
                                f'Skipping {name}: {store_name} is already installed from '
                                f'the App Store, so it will not be installed twice.'),
                           file=sys.stderr)
-        shown = [row for row in selected if row.name not in skipped]
+        shown = [row for row in selected if row.source != 'cask' or row.name not in skipped]
         commands = plan(brew, opts.action, remaining)
         if not commands and app_plan is None:
             return 0
@@ -1178,7 +1211,7 @@ def execute_selection(brew, queries, opts, selected):
         if app_plan:
             if opts.keep_leftovers:
                 clean_leftovers = False
-            elif opts.clean_leftovers or opts.app_data:
+            elif opts.clean_leftovers:
                 clean_leftovers = True
             elif opts.dry_run:
                 clean_leftovers = None
@@ -1223,20 +1256,13 @@ def execute_selection(brew, queries, opts, selected):
             code = subprocess.run(argv, env=queries.env).returncode
             if code:
                 return code
-        patch_queries = None
         try:
             removed_casks = (getattr(app_plan, 'cask_identities', ())
                              if app_plan else ())
-            # select() closes its query owner; patching needs a live one for the
-            # single local "brew list --versions" call.
-            patch_queries = Queries(brew, opts.timeout)
-            patch_selector_cache(patch_queries, opts.action, shown, removed_casks)
+            patch_selector_cache(queries, opts.action, shown, removed_casks)
             patched = True
         except (BrewError, OSError, ValueError, TypeError, KeyError):
             pass
-        finally:
-            if patch_queries is not None:
-                patch_queries.close()
         return 0
     finally:
         # A partial or unpatched mutation must never leave a stale snapshot.

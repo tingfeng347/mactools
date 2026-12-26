@@ -52,9 +52,22 @@ WHITELIST_PATTERNS+=(
 [[ "$category" == saved-state ]] || WHITELIST_PATTERNS+=("$HOME/Library/Saved Application State")
 
 # Copy functions before wrapping, preserving all of Mole's guards at the sink.
-for name in safe_remove mole_delete record_dry_run_cleanup_target clean_tool_cache; do
+for name in safe_remove mole_delete record_dry_run_cleanup_target clean_tool_cache log_operation; do
     eval "$(declare -f "$name" | sed "1s/$name/ma_upstream_$name/")"
 done
+# Mole may run removals in a subshell or silence their output. Collect real
+# sink failures in the private plan directory, even with file logging disabled.
+ma_failures=""
+if [[ "$mode" == apply ]]; then
+    ma_failures=$(mktemp "$approval_file.failures.XXXXXX") || exit 1
+fi
+log_operation() {
+    if [[ -n "$ma_failures" && "${2:-}" == FAILED ]]; then
+        printf '  Failed: %s · %s\n' "$(mole_terminal_safe_text "${3:-}")" \
+            "$(mole_terminal_safe_text "${4:-}")" >> "$ma_failures"
+    fi
+    ma_upstream_log_operation "$@"
+}
 MA_TYPES=(); MA_KEYS=(); MA_PARENTS=(); MA_PARENT_IDS=(); MA_TARGET_IDS=()
 if [[ "$mode" == apply ]]; then
     while IFS= read -r -d '' kind && IFS= read -r -d '' key &&
@@ -106,6 +119,23 @@ ma_approved() {
     done
     return 1
 }
+# Non-file targets use the same private, five-field ledger. The key carries
+# both PID and start time. The collector rechecks these before each signal.
+ma_browser_target() {
+    local record="$1" pid="${1%%|*}" i
+    [[ "$category" == orphan-browsers && "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
+    if [[ "$mode" == preview ]]; then
+        printf 'B\0%s\0\0\0\0' "$record" >> "$approval_file" || return 1
+        printf '  Automation browser PID %s · %s (TERM, then KILL if still orphaned)\n' \
+            "$pid" "$(mole_terminal_safe_text "${record#*|}")"
+        return 0
+    fi
+    for ((i=0; i<${#MA_KEYS[@]}; i++)); do
+        [[ "${MA_TYPES[i]}" == B && "${MA_KEYS[i]}" == "$record" ]] && return 0
+    done
+    printf '  SKIP changed/unreviewed browser PID %s\n' "$pid"
+    return 1
+}
 ma_final_guard() {
     ma_approved P "$1" "$1" || return 1
     [[ -z "${ma_previous_guard:-}" ]] || "$ma_previous_guard" "$1"
@@ -145,11 +175,36 @@ mole_delete() {
     fi
     ma_upstream_mole_delete "$@"
 }
+# A global owner command can affect several roots at once. Include the entire
+# argument vector in each key so gaining OR losing a root invalidates approval.
+ma_cache_roots() {
+    local owner="$1" key path
+    printf -v key '%q ' "$@"
+    shift
+    for path in "$@"; do
+        if [[ "$mode" == preview ]]; then
+            ma_record D "$key" "$path" && continue
+        else
+            ma_approved D "$key" "$path" && continue
+        fi
+        printf '  SKIP %s: changed or unreviewable cache directory %s\n' "$owner" "$(mole_terminal_safe_text "$path")"
+        note_activity
+        return 1
+    done
+    if [[ "$mode" == preview ]]; then
+        for path in "$@"; do printf '  %s: %s\n' "$owner" "$(mole_terminal_safe_text "$path")"; done
+    fi
+}
 clean_tool_cache() {
     local key path="$2"
     if [[ "$category" == nix-garbage && "$1" == 'Nix store garbage' ]]; then
         ma_nix_garbage
         return $?
+    fi
+    if [[ -n "$path" ]] && is_path_whitelisted "$path"; then
+        printf '  SKIP %s (whitelist)\n' "$1"
+        note_activity
+        return 0
     fi
     printf -v key '%q ' "$@"
     if [[ "$mode" == preview ]]; then
@@ -450,7 +505,8 @@ ma_run_category() {
         ai-cache)
             clean_dev_ai_agents || return $?
             clean_dev_misc || return $?
-            clean_dev_automation_browsers ;;
+            clean_dev_automation_browsers profiles ;;
+        orphan-browsers) clean_dev_automation_browsers processes ;;
         language-cache)
             clean_dev_python || return $?
             clean_dev_mise || return $?
@@ -465,7 +521,10 @@ ma_run_category() {
             clean_dev_shell || return $?
             clean_dev_network ;;
         editor-cache) clean_code_editors || return $?; clean_dev_jetbrains_logs ;;
-        xcode-extra) clean_xcode_documentation_cache || return $?; clean_xcode_xctest_devices ;;
+        xcode-extra)
+            printf '  Xcode documentation cache · skipped (system cleanup disabled)\n'
+            note_activity
+            clean_xcode_xctest_devices ;;
         project-cache) clean_project_caches ;;
         project-artifacts)
             source "$bridge_dir/lib/clean/project.sh" || return $?
@@ -521,6 +580,11 @@ if [[ "$result" == 0 ]]; then
 fi
 pending="${MOLE_CLEAN_CANCEL_STATUS:-0}"
 [[ "$pending" == 0 ]] || result="$pending"
+if [[ -s "$ma_failures" ]]; then
+    cat "$ma_failures" >&2
+    [[ "$result" != 0 ]] || result=1
+fi
+[[ "$result" == 0 ]] || note_activity
 end_section
 if [[ "$mode" == preview ]]; then
     render_clean_preview_from_ledger

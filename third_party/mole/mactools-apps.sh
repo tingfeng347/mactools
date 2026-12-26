@@ -183,7 +183,7 @@ ma_apps_preview() {
             ma_apps_owner "$path" || return 1
             printf '  Homebrew: %s uninstall --cask %s\n' "$(mole_terminal_safe_text "$_MA_OWNER_BREW")" "$(mole_terminal_safe_text "$cask")"
         fi
-        [[ "$needs_sudo" != true ]] || ma_apps_text '  执行时需要管理员授权。' '  Administrator authorization is needed during apply.'
+        [[ "$needs_sudo" != true ]] || ma_apps_text '  应用所在目录不可写，执行时需要管理员授权。' '  Administrator authorization is needed because the containing directory is not writable.'
         printf '%s\0' "$detail" >> "$details"
         i=$((i + 1))
     done
@@ -258,7 +258,9 @@ ma_apps_apply() {
     local admin=false
     for detail in "${app_details[@]}"; do
         IFS='|' read -r name path bundle total encoded encoded_system sensitive needs_sudo is_brew cask rest <<< "$detail"
-        [[ "$needs_sudo" != true && "$is_brew" != true ]] || admin=true
+        # Use the exact decision shown during preview. Homebrew runs as the
+        # current user. A cask receipt alone is not a reason to invoke sudo.
+        [[ "$needs_sudo" != true ]] || admin=true
     done
     export MOLE_UNINSTALL_MODE=1 MOLE_DRY_RUN=0 MOLE_DELETE_MODE=trash
     trap 'stop_sudo_session; cleanup_temp_files' EXIT

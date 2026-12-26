@@ -41,11 +41,12 @@ python3 -m unittest discover -s tests -v
 | app-tools / vm-cache / app-logs | clean_user_gui_applications / clean_virtualization_tools / clean_application_support_logs |
 | rust-cache / jvm-cache / frontend-cache / ruby-cache | clean_dev_rust / clean_dev_jvm / clean_dev_frontend / clean_dev_ruby + clean_dev_perl |
 | cloud-cli-cache | clean_dev_cloud |
-| ai-cache | clean_dev_ai_agents + clean_dev_misc + clean_dev_automation_browsers |
+| ai-cache | clean_dev_ai_agents + clean_dev_misc + clean_dev_automation_browsers profiles |
+| orphan-browsers | clean_dev_automation_browsers processes |
 | language-cache | clean_dev_python + clean_dev_mise + clean_dev_other_langs + clean_dev_elixir + clean_dev_ocaml |
 | build-tools-cache | clean_dev_docker + clean_dev_cicd + clean_dev_database + clean_dev_api_tools + clean_dev_shell + clean_dev_network |
 | editor-cache | clean_code_editors + clean_dev_jetbrains_logs |
-| xcode-extra | clean_xcode_documentation_cache + clean_xcode_xctest_devices |
+| xcode-extra | clean_xcode_xctest_devices，系统文档缓存保持禁用 |
 | project-cache | clean_project_caches，使用上游扫描和 Git 保护 |
 | project-artifacts | clean_project_artifacts，使用上游闲置、内容、活动与删除前复查 |
 | installers | collect_installers + build_installer_delete_plan + execute_installer_delete_plan |
@@ -68,6 +69,16 @@ python3 -m unittest discover -s tests -v
 Mole 类别可有重叠；前一项已删掉的路径不会再次删除。
 
 ## 保护与差异
+
+未明确选择时，`--yes` 不会授权批量清理。自动执行请指定完整类别 ID。
+`ai-cache` 仅处理文件。`orphan-browsers` 单独预览运行至少一小时、父进程为 1
+且使用 Playwright 临时配置目录的浏览器进程。发送 TERM 前核对 PID、启动时间和孤立状态，
+等待后仍符合条件才发送 KILL。清理命令或删除失败会返回非零状态。
+
+GitHub CLI、Conda 等全局清理命令要求所有目标目录与预览一致。
+路径白名单和优化任务白名单均接受无换行符的末行。数据库本体、所在目录或
+`-wal`、`-shm`、`-journal` 任一受保护时跳过数据库写操作。
+Mail 索引和下载历史数据库保留内置保护。Finder 列表修复和 mise 清理需要先登记预览目标。
 
 菜单仍沿用 maci 的 fzf 布局；只为选中类别加载上游。详情预览使用独立临时账本，
 确认前会再次生成本次执行计划。`--list` 只列类别，不启动引擎扫描。

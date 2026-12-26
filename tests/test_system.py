@@ -192,12 +192,24 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(previews[0][-1], 'homebrew/core/hello')
         self.assertEqual(previews[1][-1], 'homebrew/cask/hello')
 
+    def test_cleanup_requires_a_real_selection_before_apply(self):
+        with patch.object(system, 'brew_path', return_value='/stub/brew'), \
+             patch.object(system, 'run', side_effect=self.fake_run), \
+             patch.object(system.shutil, 'which', return_value=None), \
+             patch.object(system, 'confirm', return_value=True), contextlib.redirect_stdout(io.StringIO()):
+            for args in ([], ['--yes'], ['--dev', '--yes'], ['cache', '--yes'], ['remove']):
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, '--list'):
+                    system.main(['clean', *args])
+            self.assertFalse(self.commands)
+            self.assertEqual(system.main(['clean', 'autoremove', '--yes']), 0)
+            self.assertEqual([c[0][1:] for c in self.commands], [['autoremove', '--dry-run'], ['autoremove']])
+
     def test_failed_preview_prevents_execution(self):
         def failed(argv, **kwargs):
             self.commands.append((argv, kwargs))
             return subprocess.CompletedProcess(argv, int('--dry-run' in argv), 'hello\n', '')
         with patch.object(system, 'brew_path', return_value='/stub/brew'), patch.object(system, 'run', side_effect=failed), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(system.main(['clean', '--yes']), 1)
+            self.assertEqual(system.main(['clean', 'autoremove', '--yes']), 1)
         self.assertTrue(all('--dry-run' in a for a, _ in self.commands if a[1] != 'list'))
 
     def test_clean_confirmation_decline_and_apply(self):

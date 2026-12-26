@@ -8,6 +8,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -138,6 +139,34 @@ def benchmark(args):
         for future in as_completed(futures):
             result.append(future.result())
     return sorted(result, key=lambda item: (not item['ok'], -item.get('bytes_per_second', 0), item['name']))
+
+
+def verified_mirror(results, timeout):
+    """Check APIs in measured order. Reserve time for slower candidates."""
+    candidates = [row for row in results if row['ok']]
+    deadline = time.monotonic() + timeout
+    failures = []
+    for index, row in enumerate(candidates):
+        url = row['url']
+        api = OFFICIAL_API if url == OFFICIAL_BOTTLES else url + '/api'
+        budget = (deadline - time.monotonic()) / (len(candidates) - index)
+        try:
+            if budget <= 0:
+                raise TimeoutError('validation timed out')
+            metadata = json.loads(fetch(api + '/formula/hello.json', timeout=budget, limit=1024 * 1024))
+            files = metadata['bottle']['stable']['files']
+            if (metadata.get('name') != 'hello' or not isinstance(files, dict)
+                    or not any(isinstance(entry, dict) and entry.get('sha256') == row['sha256']
+                               for entry in files.values())):
+                raise ValueError('unexpected formula or bottle hash')
+            return url
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            reason = 'invalid metadata' if isinstance(error, (KeyError, TypeError)) else str(error)
+            row['api_error'] = reason
+            failures.append(f"{row['name']} ({reason})")
+    raise ValueError('Mirror API validation failed, configuration unchanged: ' + ', '.join(failures))
 
 
 def shell_name(args):
@@ -307,23 +336,15 @@ def main(argv=None):
         if args.action == 'auto':
             if code:
                 raise ValueError('No verified mirrors available; configuration unchanged')
-            # API schema validation prevents applying a bottle-only or broken base.
-            winner = results[0]['url']
-            api = OFFICIAL_API if winner == OFFICIAL_BOTTLES else winner + '/api'
-            metadata = json.loads(fetch(api + '/formula/hello.json', timeout=args.timeout, limit=1024 * 1024))
-            try:
-                files = metadata['bottle']['stable']['files']
-                matching_hash = any(entry.get('sha256') == results[0]['sha256'] for entry in files.values())
-                valid = metadata.get('name') == 'hello' and matching_hash
-            except (KeyError, TypeError, AttributeError):
-                valid = False
-            if not valid:
-                raise ValueError('Selected mirror API validation failed; configuration unchanged')
+            winner = verified_mirror(results, args.timeout)
             output.update(apply(args, winner))
     if args.json:
         print(json.dumps(output, ensure_ascii=False, indent=2))
     else:
         for row in output.get('results', []):
+            if 'api_error' in row:
+                print(f"SKIP {row['name']} API: {row['api_error']}")
+                continue
             print(f"{'OK' if row['ok'] else 'FAIL'} {row['name']} " + (f"{row['bytes_per_second'] / 1024:.1f} KiB/s ({row['bytes']} bytes, SHA-256 verified)" if row['ok'] else row['error']))
         if 'action' in output:
             print(output['action'] + ': ' + output.get('path', ''))

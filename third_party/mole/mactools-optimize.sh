@@ -73,6 +73,14 @@ safe_remove() {
     local _MOLE_SAFE_REMOVE_FINAL_GUARD=ma_final_remove_guard
     ma_upstream_safe_remove "$@"
 }
+ma_record_database() {
+    [[ -f "$1" ]] || return 0
+    opt_database_whitelisted "$1" && return 0
+    case "$MA_ACTION" in
+        sqlite_vacuum|quarantine_cleanup) should_protect_path "$1" && return 0 ;;
+    esac
+    ma_record_path "$1"
+}
 ma_record_databases() {
     local target
     case "$MA_ACTION" in
@@ -80,17 +88,17 @@ ma_record_databases() {
             for target in "$HOME"/Library/Mail/V*/MailData/Envelope\ Index* \
                 "$HOME/Library/Messages/chat.db" "$HOME/Library/Safari/History.db" "$HOME/Library/Safari/TopSites.db"; do
                 [[ -f "$target" && "$target" != *-wal && "$target" != *-shm ]] || continue
-                ma_record_path "$target" || return 1
+                ma_record_database "$target" || return 1
             done ;;
         quarantine_cleanup)
             target="$HOME/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2"
-            [[ ! -f "$target" ]] || ma_record_path "$target" ;;
+            ma_record_database "$target" || return 1 ;;
         coreduet_cleanup)
             target="$HOME/Library/Application Support/Knowledge/knowledgeC.db"
-            [[ ! -f "$target" ]] || ma_record_path "$target" ;;
+            ma_record_database "$target" || return 1 ;;
         notification_cleanup)
             target=$(resolve_notification_center_db) || return 0
-            ma_record_path "$target" ;;
+            ma_record_database "$target" || return 1 ;;
     esac
     return 0
 }
@@ -98,6 +106,7 @@ sqlite3() {
     local executable
     executable=$(type -P sqlite3) || return 1
     [[ $# == 2 ]] || return 1
+    opt_database_whitelisted "$1" && return 1
     if [[ "$mode" == preview ]]; then
         case "$2" in
             'SELECT COUNT(*) FROM LSQuarantineEvent;'|'PRAGMA page_count; PRAGMA freelist_count;') : ;;
@@ -190,6 +199,8 @@ for selected in "$@"; do
 done
 printf '\nTask outcomes:\n'
 for ((i=0; i<${#MOLE_OPTIMIZE_RESULT_ACTIONS[@]}; i++)); do
-    printf '%s: %s\n' "${MOLE_OPTIMIZE_RESULT_ACTIONS[i]//_/-}" "${MOLE_OPTIMIZE_RESULT_OUTCOMES[i]}"
+    outcome="${MOLE_OPTIMIZE_RESULT_OUTCOMES[i]}"
+    if [[ "$mode" == preview && "$outcome" == "$MOLE_OPTIMIZE_OUTCOME_APPLIED" ]]; then outcome=planned; fi
+    printf '%s: %s\n' "${MOLE_OPTIMIZE_RESULT_ACTIONS[i]//_/-}" "$outcome"
 done
 optimize_outcomes_succeeded
