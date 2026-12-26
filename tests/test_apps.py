@@ -207,8 +207,9 @@ force_kill_app() { touch "$HOME/quit"; }
 ensure_sudo_session() { echo 'NO REAL ADMIN' >&2; return 1; }
 _mole_move_to_trash() {
     [[ "$1" == "$HOME/"* && ! -L "$1" ]] || return 1
-    mkdir -p "$HOME/.Trash"
-    /bin/mv "$1" "$HOME/.Trash/$(basename "$1").fixture"
+    local dest="$HOME/.Trash/${1#"$HOME/"}"
+    mkdir -p "${dest%/*}"
+    /bin/mv "$1" "$dest"
 }
 _mole_move_to_trash_batch() {
     local p
@@ -235,8 +236,8 @@ ma_apps_main "$@"
         path.write_bytes(b'fixture')
         return path
 
-    def plan(self, path, with_data=False):
-        plan = apps.AppUninstallPlan([apps._app(str(path))], 30, with_data=with_data)
+    def plan(self, path, **kwargs):
+        plan = apps.AppUninstallPlan([apps._app(str(path))], 30, **kwargs)
         self.addCleanup(plan.close)
         return plan
 
@@ -278,21 +279,31 @@ ma_apps_main "$@"
         self.assertTrue(preferences.exists(), self.output)
         self.assertTrue((self.home / '.Trash').exists(), self.output)
 
-    def test_clean_leftovers_removes_discovered_cache_but_keeps_preferences(self):
+    def test_keep_data_removes_discovered_cache_but_keeps_preferences(self):
         path = self.app()
         cache = self.file('Library/Caches/net.mactools.fixture/payload')
         preferences = self.file('Library/Preferences/net.mactools.fixture.plist')
-        plan = self.plan(path)
+        plan = self.plan(path, with_data=False)
         plan.preview()
         plan.apply(30, clean_leftovers=True)
         self.assertFalse(path.exists(), self.output)
         self.assertFalse(cache.exists(), self.output)
         self.assertTrue(preferences.exists(), self.output)
 
-    def test_preview_and_apply_only_reviewed_cache_default_keeps_personal_data(self):
+    def test_default_cleans_only_reviewed_cache_and_own_identifier_data(self):
         path = self.app()
         cache = self.file('Library/Caches/net.mactools.fixture/payload')
         preferences = self.file('Library/Preferences/net.mactools.fixture.plist')
+        own = [self.file('Library/' + relative) for relative in (
+            'Containers/net.mactools.fixture/Data/account',
+            'Application Support/net.mactools.fixture/account',
+            'HTTPStorages/net.mactools.fixture.binarycookies',
+            'Cookies/net.mactools.fixture.binarycookies',
+            'WebKit/net.mactools.fixture/LocalStorage',
+            'Saved Application State/net.mactools.fixture.savedState/data',
+        )]
+        shared = self.file('Library/Application Support/测试 App/account')
+        neighbor = self.file('Library/Preferences/net.mactools.fixture.another.plist')
         plan = self.plan(path)
         plan.preview()
         self.assertTrue(path.exists(), self.output)
@@ -304,7 +315,12 @@ ma_apps_main "$@"
         self.assertFalse(path.exists(), self.output)
         self.assertFalse(cache.exists(), self.output)
         self.assertTrue(new.exists(), self.output)
-        self.assertTrue(preferences.exists(), self.output)
+        self.assertFalse(preferences.exists(), self.output)
+        self.assertEqual([p for p in own if p.exists()], [], self.output)
+        self.assertTrue(shared.exists(), self.output)
+        self.assertTrue(neighbor.exists(), self.output)
+        self.assertIn('Personal data selected', self.output)
+        self.assertIn('Personal data kept', self.output)
         self.assertTrue((self.home / '.Trash').exists(), self.output)
         self.assertFalse((self.home / '.config/mole').exists(), self.output)
 
@@ -348,11 +364,135 @@ ma_apps_main "$@"
     def test_with_data_includes_reviewed_preferences(self):
         path = self.app()
         preferences = self.file('Library/Preferences/net.mactools.fixture.plist')
+        named = self.file('Library/Application Support/测试 App/account')
         plan = self.plan(path, with_data=True)
         plan.preview()
         self.assertTrue(preferences.exists())
         plan.apply(30)
         self.assertFalse(preferences.exists(), self.output)
+        self.assertFalse(named.exists(), self.output)
+
+    def test_with_data_does_not_preselect_browser_profiles_or_shared_containers(self):
+        path = self.app('Helium', 'net.imput.helium')
+        profile = self.file('Library/Application Support/net.imput.helium/passwords')
+        group = self.file('Library/Group Containers/group.net.imput.helium/documents')
+        plan = self.plan(path, with_data=True)
+        plan.preview()
+        plan.apply(30)
+        self.assertTrue(profile.exists(), self.output)
+        self.assertTrue(group.exists(), self.output)
+        self.assertIn('Application Support/net.imput.helium', self.output)
+        self.assertIn('Group Containers/group.net.imput.helium', self.output)
+
+    def test_channel_keeps_shared_support_directory_and_finds_release_data(self):
+        path = self.app('MyTool Beta', 'net.mactools.beta')
+        self.app('MyTool', 'net.mactools.stable')
+        shared = self.file('Library/Application Support/MyTool/account')
+        release = self.file('Library/Application Support/net.mactools.beta.stable/session')
+        other = self.file('Library/Application Support/net.mactools.beta.unrelated/account')
+        plan = self.plan(path, with_data=True)
+        plan.preview()
+        plan.apply(30)
+        self.assertTrue(shared.exists(), self.output)
+        self.assertFalse(release.exists(), self.output)
+        self.assertTrue(other.exists(), self.output)
+
+    def test_uuid_container_requires_matching_owner_metadata(self):
+        path = self.app()
+        containers = []
+        for i, owner in enumerate(('net.mactools.fixture', 'net.mactools.other')):
+            root = f'Library/Containers/12345678-1234-1234-1234-12345678901{i}'
+            metadata = self.file(root + '/.com.apple.containermanagerd.metadata.plist')
+            metadata.write_bytes(plistlib.dumps({'MCMMetadataIdentifier': owner}))
+            containers.append(self.file(root + '/Data/account'))
+        plan = self.plan(path, with_data=True)
+        plan.preview()
+        plan.apply(30)
+        self.assertFalse(containers[0].exists(), self.output)
+        self.assertTrue(containers[1].exists(), self.output)
+
+    def test_own_extension_needs_embedded_identity_not_a_prefix(self):
+        path = self.app()
+        info = path / 'Contents/PlugIns/Share.appex/Contents/Info.plist'
+        info.parent.mkdir(parents=True)
+        info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'net.mactools.fixture.Share'}))
+        own = self.file('Library/Containers/net.mactools.fixture.Share/data')
+        unrelated = self.file('Library/Containers/net.mactools.fixture.Other/data')
+        plan = self.plan(path)
+        plan.preview()
+        plan.apply(30)
+        self.assertFalse(own.exists(), self.output)
+        self.assertTrue(unrelated.exists(), self.output)
+
+    def choose(self, plan, selection):
+        # Only replace the terminal menu. Mole maps the indices back to paths
+        # and rebuilds the real removal records and identity ledger.
+        script = plan.path / 'engine/mactools-apps.sh'
+        menu = '''paginated_multi_select() {
+    [[ "$2" == "~/Library/Application Support/MyTool" ]] || return 1
+    [[ "$3" == "~/Library/Preferences/net.mactools.fixture.plist" ]] || return 1
+    [[ "$MOLE_PRESELECTED_INDICES" == 1 ]] || return 1
+    MOLE_SELECTION_RESULT="$MA_TEST_SELECTION"
+}
+'''
+        script.write_text(script.read_text().replace('ma_apps_main "$@"', menu + 'ma_apps_main "$@"'))
+        with patch.dict(os.environ, MA_TEST_SELECTION=selection):
+            plan.choose_data()
+
+    def test_personal_menu_replaces_selection_without_adding_unscanned_files(self):
+        path = self.app('MyTool')
+        named = self.file('Library/Application Support/MyTool/account')
+        pref = self.file('Library/Preferences/net.mactools.fixture.plist')
+        plan = self.plan(path)
+        plan.preview()
+        self.assertTrue(plan.can_choose_data)
+        new = self.file('Library/WebKit/net.mactools.fixture/session')
+        self.choose(plan, '0')
+        self.assertTrue(named.exists())
+        self.assertTrue(path.exists())
+        plan.apply(30)
+        self.assertFalse(named.exists(), self.output)
+        self.assertTrue(pref.exists(), self.output)
+        self.assertTrue(new.exists(), self.output)
+
+    def test_empty_personal_menu_keeps_all_personal_paths(self):
+        path = self.app('MyTool')
+        named = self.file('Library/Application Support/MyTool/account')
+        pref = self.file('Library/Preferences/net.mactools.fixture.plist')
+        cache = self.file('Library/Caches/net.mactools.fixture/data')
+        plan = self.plan(path)
+        plan.preview()
+        self.choose(plan, '')
+        plan.apply(30)
+        self.assertTrue(named.exists(), self.output)
+        self.assertTrue(pref.exists(), self.output)
+        self.assertFalse(cache.exists(), self.output)
+
+    def test_invalid_personal_menu_result_invalidates_preview(self):
+        path = self.app('MyTool')
+        self.file('Library/Application Support/MyTool/account')
+        self.file('Library/Preferences/net.mactools.fixture.plist')
+        plan = self.plan(path)
+        plan.preview()
+        with self.assertRaises(ValueError):
+            self.choose(plan, '99')
+        with self.assertRaises(ValueError):
+            plan.apply(30)
+        self.assertTrue(path.exists())
+
+    def test_personal_menu_cannot_reauthorize_a_replaced_app(self):
+        path = self.app('MyTool')
+        self.file('Library/Application Support/MyTool/account')
+        self.file('Library/Preferences/net.mactools.fixture.plist')
+        plan = self.plan(path)
+        plan.preview()
+        path.rename(path.with_name('previous.app'))
+        replacement = self.app('MyTool')
+        with self.assertRaisesRegex(ValueError, 'changed during selection'):
+            self.choose(plan, '0')
+        self.assertFalse(plan.reviewed)
+        self.assertTrue(replacement.exists())
+        self.assertFalse((self.home / 'teardown').exists())
 
     def test_system_app_is_protected(self):
         path = self.app(bundle='com.apple.finder')

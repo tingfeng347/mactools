@@ -757,6 +757,33 @@ remove_file_list() {
             continue
         fi
 
+        # UUID containers cannot use the generic Trash batch: the metadata
+        # must still name this bundle at the final move/remove boundary.
+        local _MOLE_UNINSTALL_UUID_PATH="" _MOLE_UNINSTALL_UUID_OWNER=""
+        if [[ "${file%/*}" == "$HOME/Library/Containers" &&
+            "${file##*/}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+            local container_rc=0 container_identity="" container_absent=""
+            mole_uninstall_uuid_container_owned "$file" "$bundle_id" || container_rc=$?
+            mole_rc_timeout_or_signal "$container_rc" && return "$container_rc"
+            if [[ $container_rc -ne 0 ]]; then
+                _mole_report_unverified_delete "$file" "$mode" unknown
+                continue
+            fi
+            container_identity=$(mole_deletion_identity "$file") || container_rc=$?
+            mole_rc_timeout_or_signal "$container_rc" && return "$container_rc"
+            if [[ $container_rc -ne 0 ]]; then
+                _mole_report_unverified_delete "$file" "$mode" unknown
+                continue
+            fi
+            _MOLE_UNINSTALL_UUID_PATH="$file"
+            _MOLE_UNINSTALL_UUID_OWNER="$bundle_id"
+            is_uninstall_dry_run || container_absent="$app_path"
+            mole_delete "$file" "$use_sudo" "$container_identity" "" "$container_absent" || container_rc=$?
+            mole_rc_timeout_or_signal "$container_rc" && return "$container_rc"
+            [[ $container_rc -ne 0 ]] || count=$((count + 1))
+            continue
+        fi
+
         local launch_agent=false
         local launch_agent_identity=""
         local launch_agent_sha256=""

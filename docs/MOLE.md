@@ -111,8 +111,16 @@ Mail 索引和下载历史数据库保留内置保护。Finder 列表修复和 m
 列表仅发现应用，不在打开界面时扫描所有残留；缓存刷新和选择后核验沿用包管理界面。
 
 卸载复用 Mole 的 `_batch_scan_app_details`、`_uninstall_prepare_data_review`、
-`_batch_execute_removals` 与删除保护。确认前显示应用及残留完整路径，默认保留个人偏好
-和支持数据；`--app-data` 显式纳入这些数据。系统残留中的仅供审查项会保留。
+`_batch_execute_removals` 与删除保护。个人数据分类和勾选规则取自
+[Mole V1.78.0](https://github.com/tw93/Mole/blob/4dd5c5a7cd04e9e3d9f1d7a4c912fc546a0b938b/lib/uninstall/review.sh)。
+交互时默认勾选与应用及其专属嵌入扩展标识精确匹配的个人数据，按名称匹配的目录默认保留。
+`--with-data`（别名 `--app-data`）扩大预选范围，仍排除识别出的浏览器资料、共享组容器等。
+`D` 调用上游逐项选择菜单，仅使用本次扫描结果。保存后重新生成清单，展示路径并等待最终确认。
+`--keep-data` 保留个人数据，`--keep-leftovers` 保留所有残留。无人值守行为见[使用说明](USAGE.md)。
+
+同一版本的部分发现和保护规则也已移植。按版本号或发布渠道命名的目录可进入预览，
+同系列的其他版本仍在使用的共用目录会排除。UUID 容器按元数据确定归属，在移除前复核。
+系统残留中的仅供审查项会保留。
 本机文件移到废纸篓；Homebrew 管理的应用使用其所属 Homebrew 的完整 cask 名卸载，
 不传 `--zap`。同时选中应用及同一 cask 时去重，不按软件短名跨 tap 或 Homebrew 前缀合并。
 Homebrew 来源查询失败或声明冲突时不自动卸载；没有 cask 归属的本机应用仍可卸载。

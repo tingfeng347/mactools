@@ -125,7 +125,8 @@ class PackageTests(unittest.TestCase):
 
     def test_native_flag_validation(self):
         for args in [('install', '--apps'), ('update', '--app-data'),
-                     ('remove', '--formula', '--app-data')]:
+                     ('remove', '--formula', '--app-data'), ('install', '--keep-data'),
+                     ('remove', '--cask', '--keep-data')]:
             with self.assertRaises(ValueError):
                 self.invoke(*args)
 
@@ -166,6 +167,8 @@ class PackageTests(unittest.TestCase):
                 self.invoke(*args)
         with self.assertRaises(SystemExit):
             packages.parser().parse_args(['remove', '--clean-leftovers', '--keep-leftovers'])
+        with self.assertRaises(SystemExit):
+            packages.parser().parse_args(['remove', '--with-data', '--keep-data'])
         with self.assertRaises(ValueError):
             self.invoke('remove', '--app-data', '--keep-leftovers')
         with self.assertRaisesRegex(ValueError, '--clean-leftovers'):
@@ -180,6 +183,7 @@ class PackageTests(unittest.TestCase):
                      patch('mactools_apps.AppUninstallPlan') as factory, \
                      patch.object(packages, 'confirm', side_effect=[answer, True]) as confirm:
                     factory.return_value.cask_identities = set()
+                    factory.return_value.can_choose_data = False
                     factory.return_value.apply.return_value = 0
                     opts = packages.parser().parse_args(['remove'])
                     queries = packages.Queries(str(self.brew), 15)
@@ -192,11 +196,13 @@ class PackageTests(unittest.TestCase):
 
     def test_native_uninstall_flags_choose_leftover_handling(self):
         app = packages.Row('app', 'app-' + 'g' * 64, '1', display_name='Editor')
-        for args, expected in (
-            (['remove', '--yes'], False),
-            (['remove', '--clean-leftovers', '--yes'], True),
-            (['remove', '--keep-leftovers', '--yes'], False),
-            (['remove', '--app-data', '--clean-leftovers', '--yes'], True),
+        for args, expected, with_data in (
+            (['remove', '--yes'], False, False),
+            (['remove', '--clean-leftovers', '--yes'], True, False),
+            (['remove', '--keep-leftovers', '--yes'], False, False),
+            (['remove', '--app-data', '--clean-leftovers', '--yes'], True, True),
+            (['remove', '--with-data', '--clean-leftovers', '--yes'], True, True),
+            (['remove', '--keep-data', '--clean-leftovers', '--yes'], True, False),
         ):
             with self.subTest(args=args):
                 with patch('mactools_apps.resolve_apps', return_value=['resolved']), \
@@ -208,7 +214,25 @@ class PackageTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()):
                         status = packages.execute_selection(str(self.brew), queries, opts, [app])
                     self.assertEqual(status, 0)
+                    self.assertIs(factory.call_args.kwargs['with_data'], with_data)
                     factory.return_value.apply.assert_called_once_with(600, clean_leftovers=expected)
+
+    def test_personal_data_menu_never_bypasses_final_confirmation(self):
+        row = packages.Row('app', 'app-' + 'a' * 64, '1', display_name='MyTool')
+        for answer, approved in (('d', False), ('D', True)):
+            with self.subTest(approved=approved), patch('mactools_apps.resolve_apps', return_value=['resolved']), \
+                 patch('mactools_apps.AppUninstallPlan') as factory, patch('os.isatty', return_value=True), \
+                 patch('builtins.input', return_value=answer), patch.object(packages, 'confirm', return_value=approved) as confirm:
+                plan = factory.return_value
+                plan.cask_identities = set()
+                plan.apply.return_value = 0
+                opts = packages.parser().parse_args(['remove'])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    packages.execute_selection(str(self.brew), packages.Queries(str(self.brew), 15), opts, [row])
+                self.assertIsNone(factory.call_args.kwargs['with_data'])
+                plan.choose_data.assert_called_once_with()
+                confirm.assert_called_once()
+                self.assertEqual(plan.apply.called, approved)
 
     def test_successful_mutations_patch_selector_snapshots(self):
         cases = (

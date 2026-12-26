@@ -1,7 +1,7 @@
 """Native macOS apps, inspected and removed by the vendored Mole engine.
 
 The list is cheap: no leftovers, Spotlight sizing or Homebrew commands. Each
-uninstall builds a new identity-bound plan and keeps personal data by default.
+uninstall builds an identity-bound plan with Mole's personal-data review.
 """
 import hashlib
 import json
@@ -224,7 +224,7 @@ def _cask_owners(selected, timeout):
 
 class AppUninstallPlan:
     """A private snapshot of exact app bundles and chosen Mole leftovers."""
-    def __init__(self, apps, timeout=60, with_data=False, scan_timeout=120):
+    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120):
         self.apps = list({app.id: app for app in apps}.values())
         if not self.apps:
             raise ValueError('No applications selected.')
@@ -237,7 +237,8 @@ class AppUninstallPlan:
         # Leftover discovery traverses app bundles and user libraries. Its
         # budget is independent of the short Homebrew metadata query timeout.
         self.scan_timeout = scan_timeout * len(self.apps)
-        self.with_data = bool(with_data)
+        # Mole's three starting selections. None selects only app-owned IDs.
+        self.data_mode = {None: 'own', True: '1', False: '0'}[with_data]
         self.reviewed = False
         self.cask_names = set()
         self.cask_identities = set()
@@ -263,15 +264,15 @@ class AppUninstallPlan:
             unpack_bundle(self.path / 'engine')
             self._unpacked = True
         argv = ['/bin/bash', str(self.path / 'engine/mactools-apps.sh'), mode]
-        if mode == 'preview':
+        if mode in ('preview', 'choose'):
             argv += [str(self.path / name) for name in ('request.bin', 'details.bin', 'approved.bin', 'casks.bin')]
-            argv += ['1' if self.with_data else '0', str(self.path / 'owners.bin')]
+            argv += [self.data_mode, str(self.path / 'owners.bin')]
         else:
             argv += [str(self.path / name) for name in ('details.bin', 'approved.bin', 'owners.bin')]
             argv.append('0' if clean_leftovers else '1')
         budget = timeout if timeout is not None else self.scan_timeout
         try:
-            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply')
+            status = run_engine(argv, _environment(), budget, interactive=mode != 'preview')
         except subprocess.TimeoutExpired as error:
             self.reviewed = False
             if mode != 'preview':
@@ -282,12 +283,13 @@ class AppUninstallPlan:
                 'Use macr --scan-timeout 240 to allow more time per app.')) from error
         if status:
             self.reviewed = False
-            raise ValueError(text(f'应用卸载{ "预览" if mode == "preview" else "执行" }未完成（状态 {status}）。',
+            raise ValueError(text(f'应用卸载{ "执行" if mode == "apply" else "预览" }未完成（状态 {status}）。',
                                   f'Application uninstall {mode} incomplete (status {status}).'))
         return status
 
     def preview(self):
         self.reviewed = False
+        (self.path / 'details.bin.candidates').unlink(missing_ok=True)
         self.cask_names = set()
         self.cask_identities = set()
         self._owners = _cask_owners(self.apps, self.timeout)
@@ -298,6 +300,34 @@ class AppUninstallPlan:
             os.fsencode(value) + b'\0' for path, owner in self._owners.items()
             for value in (path,) + owner))
         self._run('preview')
+        self._finish_preview()
+
+    @property
+    def can_choose_data(self):
+        return self.reviewed and (self.path / 'details.bin.candidates').is_file()
+
+    def choose_data(self):
+        if not self.can_choose_data:
+            raise ValueError('No personal data available for review.')
+        self.reviewed = False
+        previous = self._approved_identities()
+        self._run('choose', timeout=600)
+        # Editing the selection must not silently approve a replacement of
+        # an app or a path already included in the first preview.
+        for path, identity in self._approved_identities().items():
+            if path in previous and previous[path] != identity:
+                raise ValueError(text('选择期间文件已变化，请重新预览。',
+                                      'A target changed during selection. Preview again.'))
+        self._finish_preview()
+
+    def _approved_identities(self):
+        fields = (self.path / 'approved.bin').read_bytes().split(b'\0')
+        # ma_apps_record writes five NUL-terminated fields per target.
+        if fields.pop() or not fields or len(fields) % 5:
+            raise ValueError('Incomplete application identity records.')
+        return {fields[i]: fields[i+1:i+5] for i in range(0, len(fields), 5)}
+
+    def _finish_preview(self):
         details = (self.path / 'details.bin').read_bytes()
         if not details or not details.endswith(b'\0') or details.count(b'\0') != len(self.apps):
             raise ValueError('Incomplete application uninstall preview.')

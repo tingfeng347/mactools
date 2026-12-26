@@ -134,10 +134,9 @@ brew_uninstall_cask() {
 
 ma_apps_preview() {
     local request="$1" details="$2" ledger="$3" casks="$4" with_data="$5" owners="$6"
-    local path bundle name detail encoded files file total review_system i=0
+    local path bundle name file
     for file in "$request" "$details" "$ledger" "$casks"; do ma_apps_private_file "$file" || return 2; done
     ma_apps_load_owners "$owners" || return $?
-    : > "$details"; : > "$ledger"; : > "$casks"
     selected_apps=(); apps_data=()
     while IFS= read -r -d '' path; do
         [[ "$path" == /* && "$path" == *.[aA][pP][pP] && ! -L "$path" ]] || return 2
@@ -154,11 +153,36 @@ ma_apps_preview() {
     _batch_scan_app_details || return $?
     # A partially inspectable selection must be reselected, never silently omitted.
     [[ ${#app_details[@]} -eq ${#selected_apps[@]} ]] || return 1
+    ma_apps_review preview
+}
+
+# Reopen only the candidates from this scan. Never accept a path from the
+# terminal. The menu returns indices, and the final selection gets a new
+# preview and identity ledger before ma asks for confirmation.
+ma_apps_choose() {
+    local details="$2" ledger="$3" casks="$4" with_data="$5" owners="$6" file
+    for file in "$details" "$details.candidates" "$ledger" "$casks"; do ma_apps_private_file "$file" || return 2; done
+    ma_apps_load_owners "$owners" || return $?
+    local -a app_details=() running_apps=() leftover_notes=()
+    local total_estimated_size=0
+    ma_apps_read_details "$details.candidates" || return 1
+    ma_apps_review choose
+}
+
+ma_apps_review() {
+    local path bundle name detail encoded files file total review_system i=0
     local -a _review_original_details=("${app_details[@]}")
     local -a _review_auto_files=() _review_personal_files=() _review_app_sizes=()
     local -a _review_personal_paths=() _review_selected_paths=()
     export MOLE_UNINSTALL_WITH_DATA="$with_data"
     _uninstall_prepare_data_review || return $?
+    if [[ "$1" == choose ]]; then
+        [[ ${#_review_personal_paths[@]} -gt 0 ]] || return 1
+        _uninstall_choose_personal_data || return $?
+    elif [[ ${#_review_personal_paths[@]} -gt 0 ]]; then
+        (umask 077; printf '%s\0' "${_review_original_details[@]}" > "$details.candidates") || return 1
+    fi
+    : > "$details"; : > "$ledger"; : > "$casks"
     ma_apps_text '应用及残留卸载预览（本机文件移到废纸篓，Homebrew 应用交由 brew 卸载）：' 'App and leftover uninstall preview (native files to Trash; Homebrew apps via brew uninstall):'
     local is_brew cask needs_sudo encoded_system encoded_diag encoded_review rest
     for detail in "${app_details[@]}"; do
@@ -172,7 +196,7 @@ ma_apps_preview() {
             ma_apps_clean_value "$file" || return 1
             ma_apps_record "$file" "$ledger" || return 1
         done <<< "$files"
-        _uninstall_print_preview_paths "$files" '  ' || return $?
+        _uninstall_print_preview_paths "${_review_auto_files[i]}" '  ' || return $?
         review_system=$(decode_file_list "$encoded_review" "$name") || return $?
         if [[ -n "$review_system" ]]; then
             ma_apps_text '  以下系统残留仅列出，保留不删除：' '  System leftovers below are review only, kept:'
@@ -191,9 +215,20 @@ ma_apps_preview() {
         ma_apps_text '执行时会先退出所选的运行中应用；请保存工作：' 'Apply will quit the selected running apps; save your work:'
         printf '  %s\n' "${running_apps[@]}"
     fi
+    if [[ ${#_review_selected_paths[@]} -gt 0 ]]; then
+        ma_apps_text '已勾选的个人数据（选择清理残留时移到废纸篓）：' 'Personal data selected (to Trash if cleaning leftovers):'
+        _uninstall_print_preview_paths "$(printf '%s\n' "${_review_selected_paths[@]}")" '  ' || return $?
+    fi
+    local kept_header=false display
     for file in "${_review_personal_paths[@]+"${_review_personal_paths[@]}"}"; do
         mole_identity_in_list "$file" "${_review_selected_paths[@]+"${_review_selected_paths[@]}"}" && continue
-        ma_apps_text "保留个人数据：$(mole_terminal_safe_text "$file")" "Personal data kept: $(mole_terminal_safe_text "$file")"
+        if [[ "$kept_header" == false ]]; then
+            ma_apps_text '保留的个人数据：' 'Personal data kept:'
+            kept_header=true
+        fi
+        display="$file"
+        [[ "$file" != "$HOME/"* ]] || display="~/${file#"$HOME/"}"
+        printf '  %s\n' "$(mole_terminal_safe_text "$display")"
     done
     for rest in "${leftover_notes[@]+"${leftover_notes[@]}"}"; do printf '  %s\n' "$(mole_terminal_safe_text "${rest#*|}")"; done
 }
@@ -285,6 +320,7 @@ ma_apps_main() {
     case "$mode" in
         list) ma_apps_list "$@" ;;
         preview) ma_apps_preview "$@" ;;
+        choose) ma_apps_choose "$@" ;;
         apply) ma_apps_apply "$@" ;;
         *) return 2 ;;
     esac

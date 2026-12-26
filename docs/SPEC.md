@@ -5,7 +5,7 @@ Python 3.9+ 标准库，启动器兼容系统 Bash 3.2；支持 Intel 和 Apple 
 包源为 Homebrew formula/cask，--brew 是 --formula 别名，不保留无效 apt/snap/flatpak 参数。
 执行包管理器时不使用 sudo；默认不自动刷新索引，update --refresh-index 才显式 brew update。
 只读/预览命令不修改包、缓存清理目标或镜像配置；--yes 仅跳过本工具确认。
-卸载/清理不使用 --zap；应用个人数据仅由 macr --app-data 纳入预览，专门的数据清理类别按需选择。网络查询有超时，失败明确非零退出。
+卸载和清理不使用 --zap。macr 单独预览个人数据，专门的数据清理类别按需选择。网络查询有超时，失败明确非零退出。
 清理扩展复用 third_party/mole 源码（GPL-3.0），按菜单类别运行；管理员操作仅在已预览并确认执行后按需授权，检查类项目不自动删除。
 project-artifacts 经预览确认可删除至少闲置 7 天且通过项目保护检查的项目依赖及构建产物。
 Mole 清理与卸载只能处理当前计划已预览的目标；新目标或身份变化的目标跳过。规则与归属见 docs/MOLE.md。
@@ -21,9 +21,10 @@ Homebrew 安装由 formula 管理；脚本安装/卸载默认 ~/.local/bin，支
 - `--keep-leftovers`：只卸载应用，保留所有残留。
 - 交互模式未指定时询问；默认保留。
 - `--yes` 只跳过确认，不会替用户清理残留；脚本需要清理时必须显式传入 `--clean-leftovers`。
-- `--app-data` 将个人数据纳入清理范围，与 `--keep-leftovers` 互斥。
+- `--with-data`（别名 `--app-data`）预选更多个人数据，与 `--keep-leftovers`、`--keep-data` 互斥。
+- `--keep-data` 保留个人偏好与支持数据，仍可清理普通缓存、日志。
 
-个人偏好与支持数据默认保留，只有 `--app-data` 才会进入清理计划。实际执行 `--app-data --yes` 还要求 `--clean-leftovers`。移到废纸篓按应用父目录写入权限判断授权需求。
+交互预览默认勾选与应用或专属扩展标识精确匹配的数据。用户输入 `D` 可按路径调整，保存后须重新展示计划并确认。识别出的浏览器资料与共享组容器等不自动勾选。无人值守清理个人数据要求同时指定 `--with-data --yes --clean-leftovers`。移到废纸篓按应用父目录写入权限判断授权需求。
 
 ## 清理与安装保护
 

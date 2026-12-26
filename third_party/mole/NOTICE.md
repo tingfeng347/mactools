@@ -38,6 +38,16 @@ Changes made by the mactools contributors on 2026-10-20:
   Administrative commands are restricted to the selected task and acquire
   credentials only when an approved operation actually needs them.
 
+On 2026-12-26 mactools backported parts of Mole V1.78.0
+(`4dd5c5a7cd04e9e3d9f1d7a4c912fc546a0b938b`) for app removal.
+The personal-data policy in `lib/uninstall/review.sh` selects app-owned
+identifiers and holds back sensitive data. The menu has a localized title.
+`lib/core/app_protection.sh` includes versioned app names, release channels,
+shared family exclusions and UUID container discovery. `lib/uninstall/batch.sh`
+and `lib/core/file_ops.sh` recheck UUID ownership at removal. The mactools
+adapter reopens the scanned candidates for the menu and presents the chosen
+paths before final confirmation. Other modules retain the base revision above.
+
 Rebuild the reproducible bundled source with `python3 scripts/build_mole_bundle.py`.
 The bundle's checksum is embedded in `bin/mactools_mole.py` and checked by both
 the standalone installer and the runtime. No download happens during cleanup.

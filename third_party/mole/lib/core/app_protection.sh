@@ -1149,6 +1149,94 @@ mole_playcover_alias_target() {
     printf '%s\n' "$target"
 }
 
+mole_uninstall_uuid_container_owned() {
+    local path="$1" bundle_id="$2" name="${1##*/}"
+    [[ "${path%/*}" == "$HOME/Library/Containers" && -d "$path" && ! -L "$path" ]] || return 1
+    [[ "$name" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]] || return 1
+    mole_is_reverse_dns_bundle_id "$bundle_id" || return 1
+    local metadata="$path/.com.apple.containermanagerd.metadata.plist"
+    [[ -f "$metadata" && ! -L "$metadata" ]] || return 1
+    local owner="" timeout="" rc=0
+    timeout=$(_mole_timeout_with_deadline "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
+        "${_MOLE_UNINSTALL_DISCOVERY_DEADLINE:-$((SECONDS + MOLE_TIMEOUT_QUICK_DETECT_SEC))}") || return 1
+    owner=$(run_with_timeout "$timeout" /usr/bin/plutil -extract MCMMetadataIdentifier raw "$metadata" 2> /dev/null) || rc=$?
+    mole_rc_signal "$rc" && return "$rc"
+    [[ $rc -eq 0 && "$owner" == "$bundle_id" ]]
+}
+
+# Whether another build of an app family is installed: the stable app
+# ("Zed.app"), a channel ("Zed Nightly.app") or a second copy of the same name
+# in /Applications or ~/Applications, other than the app being removed. Its
+# name-derived folders ("Application Support/Zed") are that build's data too,
+# so an uninstall must not take them (Mole Mac RemnantScanner
+# markingDefaultSelectableData). Only ever narrows what is removed.
+_mole_app_family_sibling_installed() {
+    local family="$1"
+    local app_path="${2:-}"
+    local suffixes="$3"
+    [[ -n "$family" ]] || return 1
+    local -a roots=("/Applications" "$HOME/Applications")
+    # Test-only: Bats exports BATS_TEST_FILENAME, so a suite never reads the
+    # host's /Applications (tests/helpers/common.bash sets an empty root).
+    if [[ "${MOLE_TEST_MODE:-0}" == "1" || "${MOLE_TEST_NO_AUTH:-0}" == "1" ||
+        -n "${BATS_TEST_FILENAME:-}" ]] && [[ -n "${MOLE_TEST_APP_FAMILY_ROOT:-}" ]]; then
+        roots=("$MOLE_TEST_APP_FAMILY_ROOT")
+    fi
+    local root candidate stem channel
+    for root in "${roots[@]}"; do
+        [[ -d "$root" ]] || continue
+        for candidate in "$root/$family".[aA][pP][pP] "$root/$family "*.[aA][pP][pP]; do
+            [[ -d "$candidate" ]] || continue
+            if [[ -n "$app_path" && -e "$app_path" && "$candidate" -ef "$app_path" ]]; then
+                continue
+            fi
+            stem="${candidate##*/}"
+            stem="${stem%.*}"
+            [[ "$stem" == "$family" ]] && return 0
+            channel="${stem#"$family" }"
+            [[ "$channel" != "$stem" && "$channel" =~ ^(${suffixes})$ ]] && return 0
+        done
+    done
+    return 1
+}
+
+# The base name an app's family shares: "Zed Nightly" and "Zed" are both "Zed",
+# and so are "Alfred 4" and "Alfred 5" (#2027). This list only narrows what an
+# uninstall takes, so a release number counts without bundle evidence.
+_mole_app_family_suffixes="Nightly|Beta|Alpha|Dev|Canary|Preview|Insider|Edge|Stable|Release|RC|LTS"
+_mole_app_family_suffixes+="|Developer Edition|Technology Preview|[0-9]+"
+
+# Print the lowercase name leaves ("zed", "zed-nightly"...) of the family that
+# another installed build still uses, or nothing when no other build is
+# installed. While one is, those name-derived leaves are its data too.
+_mole_app_family_shared_leaves() {
+    local app_name="$1" app_path="${2:-}"
+    local base_name="$app_name"
+    if [[ "$app_name" =~ ^(.+)[[:space:]]+(${_mole_app_family_suffixes})$ ]]; then
+        base_name="${BASH_REMATCH[1]}"
+    fi
+    _mole_app_family_sibling_installed "$base_name" "$app_path" "$_mole_app_family_suffixes" || return 0
+    local variant
+    for variant in "$base_name" "${base_name// /}" "${base_name// /-}" "${base_name// /_}"; do
+        printf '%s\n' "$variant" | /usr/bin/tr '[:upper:]' '[:lower:]'
+    done
+}
+
+# 0 when the path's leaf, minus .plist or .savedState, is one of the leaves.
+_mole_path_is_family_leaf() {
+    local candidate_leaf="${1%/}"
+    shift
+    candidate_leaf="${candidate_leaf##*/}"
+    candidate_leaf="${candidate_leaf%.plist}"
+    candidate_leaf="${candidate_leaf%.savedState}"
+    candidate_leaf=$(printf '%s' "$candidate_leaf" | /usr/bin/tr '[:upper:]' '[:lower:]')
+    local family_leaf
+    for family_leaf in "$@"; do
+        [[ "$candidate_leaf" == "$family_leaf" ]] && return 0
+    done
+    return 1
+}
+
 find_app_files() {
     local bundle_id="$1"
     local app_name="$2"
@@ -1185,6 +1273,21 @@ find_app_files() {
     version_suffixes+="|Developer Edition|Technology Preview"
     if [[ "$app_name" =~ ^(.+)[[:space:]]+(${version_suffixes})$ ]]; then
         base_name="${BASH_REMATCH[1]}"
+    fi
+    # "Alfred 4.app" writes to "Application Support/Alfred", its CFBundleName
+    # (#2027). A trailing release number is dropped only when the bundle itself
+    # names the shorter product; a file name alone proves nothing.
+    if [[ "$base_name" == "$app_name" && -n "$app_path" &&
+        "$app_name" =~ ^(.+)[[:space:]]+[0-9]+$ ]]; then
+        local numbered_base="${BASH_REMATCH[1]}" bundle_short_name=""
+        if [[ -f "$app_path/Contents/Info.plist" ]]; then
+            bundle_short_name=$(/usr/bin/plutil -extract CFBundleName raw \
+                "$app_path/Contents/Info.plist" 2> /dev/null) || bundle_short_name=""
+        fi
+        if [[ "$bundle_short_name" == "$numbered_base" ]] &&
+            ! _mole_uninstall_is_common_app_name "$numbered_base"; then
+            base_name="$numbered_base"
+        fi
     fi
     local base_lowercase=$(echo "$base_name" | /usr/bin/tr '[:upper:]' '[:lower:]') # "Zed" -> "zed"
 
@@ -1256,6 +1359,16 @@ find_app_files() {
             # PLCrashReporter keeps one folder per bundle id under its own root (#1736).
             "$HOME/Library/Caches/com.plausiblelabs.crashreporter.data/$bundle_id"
         )
+        # Some apps name their data folder by the bundle id plus a release
+        # channel: Qoder (com.qoder.app) writes Application Support/
+        # com.qoder.app.stable (#2603). Only the version_suffixes channel words
+        # above are taken, as exact leaves; any other suffix after the dot can
+        # be another product (com.jetbrains.intellij.ce), which a dot boundary
+        # alone does not tell apart.
+        local release_channel
+        for release_channel in nightly beta alpha dev canary preview insider edge stable release rc lts; do
+            user_patterns+=("$HOME/Library/Application Support/$bundle_id.$release_channel")
+        done
         # The per-user Darwin cache root holds a folder named by the exact
         # bundle id too. An unresolved root skips this one path, a signal stops.
         local darwin_cache_root="" darwin_cache_rc=0
@@ -1519,6 +1632,28 @@ find_app_files() {
                 [[ "$already_added" == "true" ]] || files_to_clean+=("$derived_path")
             done < "$discovery_scan_file"
         done
+    fi
+
+    # UUID container names carry no app identity; their owner metadata does.
+    if [[ "$bundle_id_valid" == true && -d "$HOME/Library/Containers" ]]; then
+        discovery_scan_rc=0
+        _mole_uninstall_materialize_find0 "$discovery_scan_file" \
+            "$HOME/Library/Containers" -mindepth 1 -maxdepth 1 -type d -print0 || discovery_scan_rc=$?
+        if [[ $discovery_scan_rc -ne 0 ]]; then
+            rm -f -- "$discovery_scan_file" 2> /dev/null || true # SAFE: exact tracked temp file created above
+            return "$discovery_scan_rc"
+        fi
+        local candidate owner_rc
+        # shellcheck disable=SC2094 # On failure remove the tracked scan after its last read.
+        while IFS= read -r -d '' candidate; do
+            owner_rc=0
+            mole_uninstall_uuid_container_owned "$candidate" "$bundle_id" || owner_rc=$?
+            if mole_rc_timeout_or_signal "$owner_rc"; then
+                rm -f -- "$discovery_scan_file" 2> /dev/null || true # SAFE: exact tracked temp file created above
+                return "$owner_rc"
+            fi
+            [[ $owner_rc -ne 0 ]] || files_to_clean+=("$candidate")
+        done < "$discovery_scan_file"
     fi
 
     # Shared file lists (recent documents etc.). Keep the root exact: only
@@ -1894,6 +2029,18 @@ find_app_files() {
         done
     fi
 
+    # While another build of the family is installed, the family's
+    # name-derived leaves ("Zed", "zed", ".plist", ".savedState") are its data
+    # too: a channel build never takes the stable app's folders, and the stable
+    # app never takes folders a channel still uses. Bundle-id leaves stay.
+    local family_shared=false
+    local -a family_leaves=()
+    local family_leaf_line
+    while IFS= read -r family_leaf_line; do
+        [[ -n "$family_leaf_line" ]] && family_leaves+=("$family_leaf_line")
+    done < <(_mole_app_family_shared_leaves "$app_name" "$app_path")
+    [[ ${#family_leaves[@]} -gt 0 ]] && family_shared=true
+
     # Preserve discovery order while collapsing exact duplicates. A leftover
     # can be found first through a bundle-id prefix and again through an
     # embedded extension id; it should be previewed and removed only once.
@@ -1904,6 +2051,10 @@ find_app_files() {
         local duplicate_path=false
         for candidate_path in "${files_to_clean[@]}"; do
             duplicate_path=false
+            if [[ "$family_shared" == "true" ]] &&
+                _mole_path_is_family_leaf "$candidate_path" "${family_leaves[@]}"; then
+                continue
+            fi
             if [[ ${#unique_files_to_clean[@]} -gt 0 ]]; then
                 for seen_path in "${unique_files_to_clean[@]}"; do
                     if [[ "$candidate_path" == "$seen_path" ]]; then
@@ -1914,7 +2065,9 @@ find_app_files() {
             fi
             [[ "$duplicate_path" == "true" ]] || unique_files_to_clean+=("$candidate_path")
         done
-        printf '%s\n' "${unique_files_to_clean[@]}"
+        if [[ ${#unique_files_to_clean[@]} -gt 0 ]]; then
+            printf '%s\n' "${unique_files_to_clean[@]}"
+        fi
     fi
     rm -f -- "$discovery_scan_file" 2> /dev/null || true # SAFE: exact tracked temp file created above
     return 0

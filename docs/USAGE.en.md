@@ -164,7 +164,8 @@ maci --refresh               # Fetch the name catalog again
 
 macr                        # Native apps first, then Homebrew packages
 macr --apps                 # Native applications and leftovers only
-macr --apps --app-data       # Include personal data in the reviewed plan
+macr --apps --with-data      # Also select name matches. Use D to adjust
+macr --apps --keep-data      # Keep personal data while cleaning caches and logs
 macr --apps --clean-leftovers # Uninstall apps and clean previewed leftovers
 macr --apps --keep-leftovers # Uninstall apps and explicitly keep leftovers
 macr --cask firefox          # Homebrew casks only
@@ -195,7 +196,15 @@ Keyboard hints and column headings appear on separate lines. Types use `formula`
 
 `macr` lists native apps first. A cask merges with an app only when the absolute bundle path identifies a unique owner. Search by app name, short token or full tap name after the inventory loads. Combine `--apps` with `--formula` or `--cask` as needed. `maci` skips confirmed App Store duplicates and warns when lookup fails.
 
-Native apps move to Trash. The preview checks parent directory permissions. Store receipts and root ownership alone do not require administrator privileges. Homebrew removes its own casks once each. The preview shows required permissions and running apps before confirmation. `--app-data` includes personal preferences and support data. Executing with `--app-data --yes` requires `--clean-leftovers`. Use `--keep-leftovers` without `--app-data` to preserve leftovers.
+Native apps move to Trash. The preview checks parent directory permissions. Store receipts and root ownership alone do not require administrator privileges. Homebrew removes its own casks once each. The preview shows required permissions and running apps before confirmation.
+
+**Choosing personal data during removal**
+
+1. Select an app with `macr --apps`. The preview separates selected and retained data. By default it selects settings, containers, cookies and web storage that match the exact ID of the app or its own embedded extensions. Name-only matches stay unselected.
+2. At the cleanup prompt, type `D` and press Enter. Toggle paths with Space, save with Enter and review the updated plan before confirming removal. Answering `y` at the cleanup prompt accepts the displayed selection. Answering `n` keeps all leftovers.
+3. `--with-data` (alias `--app-data`) preselects additional personal folders. Recognized browser profiles and App Group containers still require manual selection. Check whether other apps use a shared folder before selecting it. Use `--keep-data` to preserve personal data or `--keep-leftovers` to keep caches and logs too.
+
+For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftovers` keeps personal data unless you add `--with-data`. Add `--dry-run` to preview the same options first. Cleanup covers the listed local paths and leaves Keychain credentials and cloud accounts alone.
 
 `maci`, `macu` and `macr` first show a list snapshot from the last 24 hours, then refresh it in the background without restarting the selector. After an install, remove, or update runs, only the affected rows are patched in place: removed packages are dropped from the snapshot and installed or upgraded packages get their real version, so the rest of the cache stays warm and the next run is still fast. A snapshot is discarded and rebuilt live only when it is expired, corrupt, or cannot be patched safely. First use still loads live data. Search and selection remain available during refresh; recent fzf versions retain selected packages. Pressing Enter early waits for the refresh to verify the selection. Removed packages and updates no longer needed are skipped; cached state never authorizes a package change. Single-type `--formula` / `--cask` selectors can reuse a combined snapshot, and live queries request only the required type. Switching details cancels the old preview query to avoid accumulating background work. Name catalogs are cached for one hour; `Ctrl+R` forces a catalog refresh. Cache defaults to `~/Library/Caches/mactools` and respects `XDG_CACHE_HOME`. `--list` always uses live state. `--list` and `--dry-run` neither write mactools cache nor change packages.
 

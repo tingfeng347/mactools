@@ -1076,9 +1076,11 @@ def parser():
     result.add_argument("--formula", "--brew", action="store_true", help=text("选择 formula，可与 --cask 组合", "Select formulae; combine with --cask"))
     result.add_argument("--cask", action="store_true", help=text("选择 cask", "Select casks"))
     result.add_argument("--apps", action="store_true", help=text("仅 remove：只列本机应用及其残留，可与 --cask 组合", "remove only: native applications; combine with --cask if needed"))
-    result.add_argument("--app-data", action="store_true", help=text("仅 remove：预览含个人数据的残留。自动清理须加 --clean-leftovers", "remove only: include personal data in preview; use --clean-leftovers to clean unattended"))
+    data = result.add_mutually_exclusive_group()
+    data.add_argument("--app-data", "--with-data", action="store_true", help=text("仅 remove：额外勾选按名称匹配的个人数据，浏览器资料等仍需手选", "remove only: also select name-matched personal data, except profiles and other sensitive paths"))
+    data.add_argument("--keep-data", action="store_true", help=text("仅 remove：保留个人数据，包括应用专属的设置和容器", "remove only: keep personal data including app-specific settings and containers"))
     leftovers = result.add_mutually_exclusive_group()
-    leftovers.add_argument("--clean-leftovers", action="store_true", help=text("仅 remove：确认后同时清理预览中的残留", "remove only: clean previewed leftovers after confirmation"))
+    leftovers.add_argument("--clean-leftovers", action="store_true", help=text("仅 remove：清理残留，交互时默认勾选应用标识匹配的数据，自动执行需另加 --with-data 才清理个人数据", "remove only: clean leftovers. Interactive review selects app-owned data. Unattended personal data cleanup requires --with-data"))
     leftovers.add_argument("--keep-leftovers", action="store_true", help=text("仅 remove：只卸载应用，保留预览中的残留", "remove only: uninstall apps and keep previewed leftovers"))
     result.add_argument("--exact", "-e", action="store_true", help=text("按名称精确匹配（子串）", "Exact name matching (substring)"))
     result.add_argument("--refresh", "-r", action="store_true", help=text("重新查询目录；不会运行 brew update", "Reload names; does not run brew update"))
@@ -1111,16 +1113,16 @@ def main(argv):
         raise ValueError(text('--scan-timeout 仅用于 remove', '--scan-timeout requires remove'))
     if opts.refresh_index and (opts.action != "update" or opts.list or opts.dry_run):
         raise ValueError(text("--refresh-index 仅用于 update，不能与 --list 或 --dry-run 组合", "--refresh-index requires update and cannot be combined with --list or --dry-run"))
-    if (opts.apps or opts.app_data) and opts.action != 'remove':
-        raise ValueError(text('--apps 和 --app-data 仅用于 remove', '--apps and --app-data require remove'))
+    if (opts.apps or opts.app_data or opts.keep_data) and opts.action != 'remove':
+        raise ValueError(text('--apps 和个人数据选项仅用于 remove', '--apps and personal data options require remove'))
     if (opts.clean_leftovers or opts.keep_leftovers) and opts.action != 'remove':
         raise ValueError(text('--clean-leftovers 和 --keep-leftovers 仅用于 remove',
                               '--clean-leftovers and --keep-leftovers require remove'))
     validate_leftovers(opts)
     explicit_sources = [source for source, enabled in (("formula", opts.formula), ("cask", opts.cask)) if enabled]
     opts.include_apps = opts.action == 'remove' and (opts.apps or not explicit_sources)
-    if opts.app_data and not opts.include_apps:
-        raise ValueError(text('--app-data 需要选择应用卸载', '--app-data requires application removal'))
+    if (opts.app_data or opts.keep_data) and not opts.include_apps:
+        raise ValueError(text('个人数据选项需要选择应用卸载', 'Personal data options require application removal'))
     opts.sources = explicit_sources or ([] if opts.apps else ['formula', 'cask'])
     brew = ''
     if opts.sources:
@@ -1170,6 +1172,35 @@ def cask_identity(brew, token):
     return (os.path.realpath(brew), token[len(prefix):] if token.startswith(prefix) else token)
 
 
+def review_leftovers(app_plan, opts):
+    """Return the cleanup choice, or None for a preview or cancelled prompt."""
+    if opts.keep_leftovers:
+        return False
+    if opts.yes:
+        return opts.clean_leftovers
+    if opts.dry_run:
+        return True if opts.clean_leftovers else None
+    if opts.keep_data or not app_plan.can_choose_data or not (os.isatty(0) and os.isatty(1)):
+        return opts.clean_leftovers or confirm(text('是否同时清理预览中的残留？',
+                                                   'Also clean the previewed leftovers?'), False)
+
+    prompt = (text('按 Enter 继续清理，输入 D 逐项选择个人数据：',
+                   'Enter to continue cleaning, D to choose personal data: ')
+              if opts.clean_leftovers else
+              text('是否清理预览中的残留？[y/N/D 逐项选择个人数据] ',
+                   'Clean previewed leftovers? [y/N/D choose personal data] '))
+    try:
+        answer = input(prompt).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if answer == 'd':
+        app_plan.choose_data()
+        return True
+    if answer in ('', 'y', 'n'):
+        return answer == 'y' or (not answer and opts.clean_leftovers)
+    return None
+
+
 def execute_selection(brew, queries, opts, selected):
     validate_leftovers(opts)
     if opts.action == 'install':
@@ -1183,7 +1214,11 @@ def execute_selection(brew, queries, opts, selected):
         if native:
             from mactools_apps import AppUninstallPlan, resolve_apps
             apps = resolve_apps([row.name for row in native], opts.timeout)
-            app_plan = AppUninstallPlan(apps, opts.timeout, with_data=opts.app_data,
+            # Preserve the scope of existing unattended cleanup scripts.
+            with_data = True if opts.app_data else None
+            if opts.keep_data or opts.keep_leftovers or (opts.yes and not opts.app_data):
+                with_data = False
+            app_plan = AppUninstallPlan(apps, opts.timeout, with_data=with_data,
                                        scan_timeout=opts.scan_timeout)
             app_plan.preview()
         # Mole's app uninstaller removes the cask registration itself. If both
@@ -1207,21 +1242,9 @@ def execute_selection(brew, queries, opts, selected):
         commands = plan(brew, opts.action, remaining)
         if not commands and app_plan is None:
             return 0
-        clean_leftovers = True
-        if app_plan:
-            if opts.keep_leftovers:
-                clean_leftovers = False
-            elif opts.clean_leftovers:
-                clean_leftovers = True
-            elif opts.dry_run:
-                clean_leftovers = None
-            elif opts.yes:
-                # --yes skips confirmation, not the destructive data choice.
-                # Without an explicit opt-in, leaving leftovers is the safe path.
-                clean_leftovers = False
-            else:
-                clean_leftovers = confirm(text('是否同时清理预览中的残留？',
-                                               'Also clean the previewed leftovers?'), False)
+        clean_leftovers = review_leftovers(app_plan, opts) if app_plan else False
+        if clean_leftovers is None and not opts.dry_run:
+            return 0
         print(text('执行计划：', 'Plan:'))
         for row in shown:
             print('\t'.join((row.source, row.display_name or row.name, row.current, row.target)))
@@ -1238,8 +1261,8 @@ def execute_selection(brew, queries, opts, selected):
         for argv in commands:
             command(argv)
         if app_plan:
-            prompt = (text('卸载所选应用并清理预览中的残留，执行以上计划？',
-                           'Uninstall selected apps and clean previewed leftovers, and execute this plan?')
+            prompt = (text('卸载所选应用并清理预览中的残留（含勾选的个人数据），执行以上计划？',
+                           'Uninstall selected apps and clean previewed leftovers, including selected personal data?')
                       if clean_leftovers else
                       text('卸载所选应用并保留预览中的残留，执行以上计划？',
                            'Uninstall selected apps while keeping previewed leftovers, and execute this plan?'))
