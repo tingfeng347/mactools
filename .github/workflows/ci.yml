@@ -18,9 +18,27 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install terminal test dependencies on macOS
-        run: brew list fzf fish >/dev/null 2>&1 || brew install fzf fish
+        # Homebrew builds fish and its toolchain from source on Intel macOS.
+        run: |
+          cd "$RUNNER_TEMP"
+          case "$(uname -m)" in
+            x86_64) arch=amd64; sha=bd9bda839b8c317845f3e1175cf061ec5c2ddf20a29211b3785a866538814bba ;;
+            arm64)  arch=arm64; sha=f081dc20c9f255b9ad1d4258f4b0cbb62a394783047202c0782f9c1497de1b0a ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 --max-time 90 -o fzf.tar.gz "https://github.com/junegunn/fzf/releases/download/v0.76.0/fzf-0.76.0-darwin_${arch}.tar.gz"
+          curl -fsSL --retry 3 --max-time 90 -o fish.zip https://github.com/fish-shell/fish-shell/releases/download/4.9.3/fish-4.9.3.app.zip
+          echo "$sha  fzf.tar.gz" | shasum -a 256 -c -
+          echo "3619fa92d540ed0dff4816594429290550d21b92226e0523457e5f0242c5e9a8  fish.zip" | shasum -a 256 -c -
+          mkdir -p tools
+          tar -xzf fzf.tar.gz -C tools fzf
+          unzip -q fish.zip
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/fish-4.9.3.app/Contents/Resources/base/usr/local/bin" >> "$GITHUB_PATH"
       - name: Validate launchers using system Bash
         run: |
+          fish --version
+          fzf --version
           for file in install.sh uninstall.sh bin/ma bin/maci bin/macr bin/macu bin/macd bin/macc bin/maco bin/macm bin/maca bin/mato; do /bin/bash -n "$file"; done
       - name: Isolated tests (no actual package installs)
         run: python3 -m unittest discover -s tests -v
