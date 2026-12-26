@@ -1188,30 +1188,58 @@ def leftover_label(item):
     return text('个人数据', 'Personal')
 
 
+def leftover_bindings(initial, automatic, total):
+    # Presets apply to the whole list, even if a search hides selected rows.
+    def preset(start, count):
+        return 'clear-query+wait+clear-multi+pos(%d)+' % (start + 1) + 'select+down+' * count + 'first'
+
+    # Pass only numeric metadata to awk. {+f1} uses the cursor when nothing
+    # is checked, so the explicit selection count takes precedence.
+    summary = text('已选 %d/%d 项 · 残留约', 'Selected %d/%d · Estimated leftovers')
+    stats = ("""awk -F: -v n="$FZF_SELECT_COUNT" '"""
+             '{if(n) bytes+=$2} END {split("B KiB MiB GiB TiB", u, " "); i=1; '
+             'while(bytes>=1024 && i<5) {bytes/=1024; i++} '
+             f'printf "{summary} %.1f %s", n, {total}, bytes, u[i]}}\' {{+f1}}')
+    bindings = [
+        '--border-label= ' + summary % (0, total) + ' 0.0 B ',
+        '--bind=multi:transform-border-label:' + stats,
+        '--bind=tab:toggle+down,shift-tab:toggle+up,ctrl-a:select-all,ctrl-d:clear-multi',
+        '--bind=ctrl-r:' + preset(0, initial),
+        '--bind=ctrl-l:' + preset(0, automatic),
+        '--bind=ctrl-p:' + preset(automatic, total - automatic),
+        # fzf implicitly accepts the cursor row if nothing is checked.
+        '--bind=enter:transform:echo "print($FZF_SELECT_COUNT)+accept"',
+    ]
+    if initial:
+        bindings.append('--bind=load:' + 'select+down+' * initial + 'first')
+    return bindings
+
+
 def select_leftovers(items):
+    from mactools_cleanup import format_size
     fzf = shutil.which('fzf')
     if not fzf:
         raise ValueError(text('未找到 fzf，请先运行 brew install fzf', 'fzf not found. Run brew install fzf first'))
     rows = {}
-    initial = 0
+    initial = automatic = 0
     home = str(Path.home().resolve()) + '/'
-    for i, item in enumerate(sorted(items, key=lambda item: not item.selected)):
+    for i, item in enumerate(sorted(items, key=lambda item: (item.personal, not item.selected))):
         initial += int(item.selected)
+        automatic += int(not item.personal)
         path = '~/' + item.path[len(home):] if item.path.startswith(home) else item.path
         label = cell(leftover_label(item), 10)
-        row = f'{i}\t{label}  {cell(clean(item.app), 16)}  {clean(path)}'
+        size = cell(format_size(item.size), 10, right=True)
+        row = f'{i}:{item.size}\t{label}  {cell(clean(item.app), 16)}  {size}  {clean(path)}'
         rows[row] = item.path
-    header = text('Tab 切换  Ctrl+A 全选  Ctrl+D 清空  Enter 继续  Esc 取消卸载',
-                  'Tab toggle  Ctrl+A select all  Ctrl+D clear  Enter continue  Esc cancel removal')
-    header += '\n' + text('仅清理勾选项，全部取消则只卸载应用。', 'Only checked paths will be cleaned. Clear all to keep all leftovers.')
+    header = text('Tab 切换  Ctrl+A 全选匹配项  Ctrl+D 全部清空  Enter 继续  Esc 取消卸载',
+                  'Tab toggle  Ctrl+A select matches  Ctrl+D clear all  Enter continue  Esc cancel')
+    header += '\n' + text('Ctrl+L 仅缓存和日志  Ctrl+P 仅选个人数据（含共享）  Ctrl+R 恢复默认',
+                          'Ctrl+L caches and logs only  Ctrl+P personal only (incl. shared)  Ctrl+R defaults')
+    header += '\n' + text('仅清理勾选项，全部取消则只卸载应用。移到废纸篓不会立即释放空间。', 'Clear all to keep leftovers. Moving to Trash does not immediately free space.')
     argv = [fzf, '--multi', '--sync', '--wrap', '--no-sort', '--delimiter=\t', '--with-nth=2..',
             '--height=95%', '--layout=reverse', '--border', '--header=' + header,
             '--prompt=' + text('搜索残留 › ', 'Search leftovers › '),
-            '--bind=tab:toggle+down,shift-tab:toggle+up,ctrl-a:select-all,ctrl-d:deselect-all',
-            # fzf implicitly accepts the cursor row if nothing is checked.
-            '--bind=enter:transform:echo "print($FZF_SELECT_COUNT)+accept"']
-    if initial:
-        argv.append('--bind=load:' + 'select+down+' * initial + 'first')
+            *leftover_bindings(initial, automatic, len(rows))]
     result = subprocess.run(argv, input='\n'.join(rows) + '\n', text=True,
                             stdout=subprocess.PIPE, env=selector_env())
     if result.returncode in (1, 130):

@@ -201,8 +201,18 @@ Native apps move to Trash. The preview checks parent directory permissions. Stor
 **Choosing personal data during removal**
 
 1. Select an app with `macr --apps`. The preview separates selected and retained data. By default it selects settings, containers, cookies and web storage that match the exact ID of the app or its own embedded extensions. Name-only matches stay unselected.
-2. A second fzf menu opens automatically when selectable leftovers are found. Search by app, category or path. Use `Tab` to toggle individual caches, logs and personal data, `Ctrl+A` to select all and `Ctrl+D` to clear. Press `Enter` to review the final plan before confirming. An empty selection keeps all leftovers. `Esc` cancels removal entirely.
+2. A second fzf menu opens automatically when selectable leftovers are found. Search by app, category or path. Use `Tab` to toggle individual caches, logs and personal data, `Ctrl+A` to select matches and `Ctrl+D` to clear all selections, including hidden ones. Press `Enter` to review the final plan before confirming. An empty selection keeps all leftovers. `Esc` cancels removal entirely.
 3. `--with-data` (alias `--app-data`) preselects additional personal folders. Recognized browser profiles and App Group containers still require manual selection. Check whether other apps use a shared folder before selecting it. Use `--keep-data` to preserve personal data or `--keep-leftovers` to keep caches and logs too.
+
+The menu shows per-path sizes and a live count and size estimate for all checked leftovers. Estimates sum regular file lengths and exclude the app itself. Moving files to Trash does not immediately free space. These shortcuts clear the search and replace the entire selection.
+
+| Shortcut | Selection |
+|---|---|
+| `Ctrl+L` | Caches and logs only |
+| `Ctrl+P` | All selectable personal data only, including any listed browser profiles and shared directories. Check whether other apps need them first |
+| `Ctrl+R` | Restore the starting selection |
+
+After removal, macr checks the original user leftover paths and reports removed, retained and unexpected results. A selected path still present, a missing unselected path or an inaccessible path produces a warning with the path and a nonzero exit code. This check never retries deletion or searches new locations. The interactive menu has been tested with fzf 0.75 and 0.76. Upgrade fzf if an older version reports an unsupported action.
 
 For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftovers` keeps personal data unless you add `--with-data`. Add `--dry-run` to preview the same options first. Cleanup covers the listed local paths and leaves Keychain credentials and cloud accounts alone.
 

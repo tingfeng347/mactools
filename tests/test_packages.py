@@ -246,12 +246,17 @@ class PackageTests(unittest.TestCase):
 
     def test_leftover_selector_checks_count_and_ignores_unchecked_cursor(self):
         from mactools_apps import Leftover
-        items = [Leftover('Editor', '/Library/Logs/Editor', False, True),
+        items = [Leftover('Editor', '/Library/Logs/Editor', False, True, 2048),
                  Leftover('Editor', '/Library/Application Support/Editor', True, False)]
         with patch.object(packages.subprocess, 'run') as run:
             def respond(argv, **kwargs):
                 rows = kwargs['input'].splitlines()
+                self.assertIn('2.0 KiB', rows[0])
                 self.assertIn('--bind=load:select+down+first', argv)
+                self.assertIn('ctrl-d:clear-multi', ' '.join(argv))
+                self.assertIn('--bind=multi:transform-border-label:', ' '.join(argv))
+                for key in ('ctrl-r', 'ctrl-l', 'ctrl-p'):
+                    self.assertIn('--bind=' + key + ':clear-query+wait+clear-multi', ' '.join(argv))
                 self.assertNotIn('FZF_DEFAULT_OPTS', kwargs['env'])
                 return subprocess.CompletedProcess(argv, 0, response.format(*rows))
             run.side_effect = respond
