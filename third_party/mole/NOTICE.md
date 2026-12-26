@@ -46,7 +46,10 @@ identifiers and holds back sensitive data. The menu has a localized title.
 shared family exclusions and UUID container discovery. `lib/uninstall/batch.sh`
 and `lib/core/file_ops.sh` recheck UUID ownership at removal. The mactools
 adapter reopens the scanned candidates for the menu and presents the chosen
-paths before final confirmation. Other modules retain the base revision above.
+paths before final confirmation. `lib/core/pkg_receipts.sh` adapts the same
+release's batch receipt parsing for large packages, checks extraction errors
+and stages the cache next to its destination. Other modules retain the base
+revision above.
 
 Rebuild the reproducible bundled source with `python3 scripts/build_mole_bundle.py`.
 The bundle's checksum is embedded in `bin/mactools_mole.py` and checked by both

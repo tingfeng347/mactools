@@ -16,7 +16,7 @@ pkg_receipt_nonstandard_app_paths() {
 
     local require_complete=0
     [[ "${1:-}" == "--require-complete" ]] && require_complete=1
-    local cache_file="${MOLE_PKG_RECEIPT_CACHE_FILE:-$HOME/.cache/mactools/mole/pkg_receipt_apps_v1}"
+    local cache_file="${MOLE_PKG_RECEIPT_CACHE_FILE:-$HOME/.cache/mactools/mole/pkg_receipt_apps_v2}"
     local cache_ttl="${MOLE_PKG_RECEIPT_CACHE_TTL:-3600}"
     local now_epoch=0
     if declare -f get_epoch_seconds > /dev/null 2>&1; then
@@ -77,6 +77,7 @@ pkg_receipt_nonstandard_app_paths() {
         fi
         if [[ "$cache_ttl" =~ ^[0-9]+$ && "$cache_mtime" =~ ^[0-9]+$ &&
             "$now_epoch" =~ ^[0-9]+$ && $cache_ttl -gt 0 &&
+            $((now_epoch - cache_mtime)) -ge 0 &&
             $((now_epoch - cache_mtime)) -lt $cache_ttl ]]; then
             local cache_header=""
             IFS= read -r cache_header < "$cache_file" || cache_header=""
@@ -150,51 +151,33 @@ pkg_receipt_nonstandard_app_paths() {
         fi
         [[ -n "$pkg_files" ]] || continue
 
-        local rel_path app_path duplicate
-        while IFS= read -r rel_path; do
-            if [[ "$scan_timeout" =~ ^[0-9]+$ && $scan_timeout -gt 0 && $((SECONDS - scan_start)) -ge $scan_timeout ]]; then
-                [[ "$require_complete" == "1" ]] && return 124
-                scan_complete=0
-                break 2
-            fi
-
-            local stripped="${rel_path#/}"
-            [[ -n "$stripped" ]] || continue
-            local candidate="/$stripped"
-
-            case "$candidate" in
-                /usr/local/*.[aA][pP][pP]) app_path="$candidate" ;;
-                /opt/*.[aA][pP][pP]) app_path="$candidate" ;;
-                /usr/local/*.[aA][pP][pP]/* | /opt/*.[aA][pP][pP]/*)
-                    local app_prefix app_suffix_and_rest app_suffix
-                    app_prefix="${candidate%%.[aA][pP][pP]/*}"
-                    app_suffix_and_rest="${candidate#"$app_prefix"}"
-                    app_suffix="${app_suffix_and_rest%%/*}"
-                    app_path="${app_prefix}${app_suffix}"
-                    ;;
-                *) continue ;;
-            esac
-
-            # Record the path whether or not it exists now: the cache can
-            # outlive this scan, and an app that is briefly missing (in the
-            # Trash, mid self-update) must not disappear from a complete
-            # answer until its receipt changes. Existence is checked on output.
-            [[ -n "$app_path" ]] || continue
-
-            duplicate=false
-            local seen
-            # First candidate runs with seen_apps still empty, and bash 3.2
-            # under set -u aborts on an empty-array expansion (#1354).
-            for seen in ${seen_apps[@]+"${seen_apps[@]}"}; do
-                if [[ "$seen" == "$app_path" ]]; then
-                    duplicate=true
-                    break
-                fi
-            done
-            [[ "$duplicate" == "true" ]] && continue
-
-            seen_apps+=("$app_path")
-        done <<< "$pkg_files"
+        # Large receipts can contain hundreds of thousands of unrelated files.
+        # Extract the first whole .app component in one pass, preserving case
+        # and spaces. Cache even currently absent apps and check existence on use.
+        local pkg_extracted="" app_path extract_rc=0
+        pkg_extracted=$(LC_ALL=C /usr/bin/awk '
+            {
+                sub(/^\//, "")
+                if (index($0, "usr/local/") != 1 && index($0, "opt/") != 1) next
+                if (!match($0, /\.[aA][pP][pP](\/|$)/)) next
+                app = "/" substr($0, 1, RSTART + 3)
+                if (!seen[app]++) print app
+            }
+        ' <<< "$pkg_files") || extract_rc=$?
+        if [[ $extract_rc -ne 0 ]]; then
+            [[ $extract_rc -lt 128 ]] || return "$extract_rc"
+            [[ "$require_complete" != "1" ]] || return 2
+            scan_complete=0
+            continue
+        fi
+        if [[ $scan_deadline -gt 0 && $SECONDS -ge $scan_deadline ]]; then
+            [[ "$require_complete" != "1" ]] || return 124
+            scan_complete=0
+            break
+        fi
+        while IFS= read -r app_path; do
+            [[ -z "$app_path" ]] || seen_apps+=("$app_path")
+        done <<< "$pkg_extracted"
     done <<< "$pkgs_output"
 
     if [[ ${#seen_apps[@]} -gt 0 ]]; then
@@ -220,14 +203,15 @@ pkg_receipt_nonstandard_app_paths() {
                 mkdir -p "$cache_dir" 2> /dev/null || true
             fi
         fi
+        # Publish only a complete file, on the same filesystem as the cache.
         local cache_tmp
-        cache_tmp=$(mktemp "${TMPDIR:-/tmp}/mactools/mole.pkg_receipts.XXXXXX" 2> /dev/null || true)
+        cache_tmp=$(mktemp "${cache_file}.XXXXXX" 2> /dev/null || true)
         if [[ -n "$cache_tmp" ]]; then
-            printf '#receipts:%s\n' "$receipts_fingerprint" > "$cache_tmp"
-            if [[ ${#seen_apps[@]} -gt 0 ]]; then
-                printf '%s\n' "${seen_apps[@]}" | sort -u >> "$cache_tmp"
+            if printf '#receipts:%s\n' "$receipts_fingerprint" > "$cache_tmp" &&
+                { [[ ${#seen_apps[@]} -eq 0 ]] || printf '%s\n' "${seen_apps[@]}" | sort -u >> "$cache_tmp"; }; then
+                mv -f "$cache_tmp" "$cache_file" 2> /dev/null && return 0
             fi
-            mv -f "$cache_tmp" "$cache_file" 2> /dev/null || rm -f "$cache_tmp" 2> /dev/null || true
+            rm -f "$cache_tmp" 2> /dev/null || true
         fi
     fi
 }

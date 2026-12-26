@@ -51,6 +51,61 @@ class CaskPathOwnership(unittest.TestCase):
                 self.assertEqual(apps._cask_owners([app], 5), {})
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'Mole uses macOS stat')
+class ReceiptScan(unittest.TestCase):
+    def test_large_receipt_finishes_and_caches_only_app_roots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            (home / 'fixture.plist').touch()
+            receipt = home / 'receipt'
+            receipt.write_text('usr/local/share/doc/irrelevant\n' * 250000 +
+                               'opt/Example.appdata/Some Tool.APP/Contents/Info.plist\n'
+                               '/usr/local/Outer.app/Contents/Helper.app/Contents/Info.plist\n'
+                               'usr/local/Outer.app/Contents/MacOS/main\n'
+                               'Applications/Standard.app\nopt/Not.appdata/tmp\n')
+            env = dict(HOME=folder, PATH='/usr/bin:/bin', TMPDIR=folder, STAT_BSD='/usr/bin/stat',
+                       MOLE_PKG_RECEIPT_DB_DIR=folder, MOLE_PKG_RECEIPT_SCAN_TIMEOUT='12',
+                       MOLE_PKG_RECEIPT_CACHE_FILE=str(home / 'cache'))
+            script = '''
+source "$1"
+pkgutil() {
+    if [[ "$1" == --pkgs ]]; then echo net.mactools.fixture; return; fi
+    echo read >> "$HOME/calls"
+    cat "$HOME/receipt"
+}
+pkg_receipt_nonstandard_app_paths --require-complete
+pkg_receipt_nonstandard_app_paths --require-complete
+'''
+            result = subprocess.run(['/bin/bash', '-c', script, 'test',
+                                     str(ROOT / 'third_party/mole/lib/core/pkg_receipts.sh')],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / 'calls').read_text().splitlines(), ['read'])
+            self.assertEqual((home / 'cache').read_text().splitlines()[1:],
+                             ['/opt/Example.appdata/Some Tool.APP', '/usr/local/Outer.app'])
+
+    def test_partial_receipt_is_not_cached_as_proof_of_absence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = '''
+source "$1"
+mole_rc_timeout_or_signal() { return 1; }
+pkgutil() {
+    if [[ "$1" == --pkgs ]]; then echo net.mactools.fixture; return; fi
+    echo opt/Example.app
+    return 1
+}
+pkg_receipt_nonstandard_app_paths --require-complete
+'''
+            cache = Path(folder) / 'cache'
+            result = subprocess.run(['/bin/bash', '-c', script, 'test',
+                                     str(ROOT / 'third_party/mole/lib/core/pkg_receipts.sh')],
+                                    env=dict(HOME=folder, PATH='/usr/bin:/bin', STAT_BSD='/usr/bin/stat',
+                                             MOLE_PKG_RECEIPT_CACHE_FILE=str(cache), MOLE_PKG_RECEIPT_DB_DIR=folder),
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertFalse(cache.exists())
+
+
 class AppIdentity(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='ma-app-id-')
