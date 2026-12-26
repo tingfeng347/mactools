@@ -157,7 +157,8 @@ class PackageTests(unittest.TestCase):
                     self.assertEqual(status, 0)
                     resolve.assert_called_once_with([app.name], 15)
                     plan_factory.assert_called_once_with(['resolved'], 15, with_data=True, scan_timeout=240)
-                    native_plan.preview.assert_called_once_with()
+                    native_plan.preview.assert_called_once_with(
+                        prepare_menu=not dry_run and os.isatty(0) and os.isatty(1))
                     native_plan.close.assert_called_once_with()
                     self.assertEqual(native_plan.apply.called, not dry_run and accepted)
         self.assertEqual(self.mutations(), [])

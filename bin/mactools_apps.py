@@ -228,6 +228,7 @@ class Leftover:
     path: str
     personal: bool
     selected: bool
+    size: int = 0
 
 
 class AppUninstallPlan:
@@ -255,6 +256,8 @@ class AppUninstallPlan:
         self._temporary = tempfile.TemporaryDirectory(prefix='mactools-uninstall-')
         self.path = Path(self._temporary.name)
         self._unpacked = False
+        self._scanned = set()
+        self._selected = set()
         for name in ('request.bin', 'details.bin', 'approved.bin', 'casks.bin', 'owners.bin'):
             (self.path / name).touch(mode=0o600)
         (self.path / 'request.bin').write_bytes(b''.join(os.fsencode(app.path) + b'\0' for app in self.apps))
@@ -267,7 +270,7 @@ class AppUninstallPlan:
     def close(self):
         self._temporary.cleanup()
 
-    def _run(self, mode, timeout=None, clean_leftovers=True):
+    def _run(self, mode, timeout=None, clean_leftovers=True, prepare_menu=False):
         if not self._unpacked:
             unpack_bundle(self.path / 'engine')
             self._unpacked = True
@@ -275,6 +278,8 @@ class AppUninstallPlan:
         if mode in ('preview', 'choose'):
             argv += [str(self.path / name) for name in ('request.bin', 'details.bin', 'approved.bin', 'casks.bin')]
             argv += [self.data_mode, str(self.path / 'owners.bin')]
+            if mode == 'preview':
+                argv.append('1' if prepare_menu else '0')
         else:
             argv += [str(self.path / name) for name in ('details.bin', 'approved.bin', 'owners.bin')]
             argv.append('0' if clean_leftovers else '1')
@@ -295,8 +300,11 @@ class AppUninstallPlan:
                                   f'Application uninstall {mode} incomplete (status {status}).'))
         return status
 
-    def preview(self):
+    def preview(self, prepare_menu=True):
         self.reviewed = False
+        self._scanned.clear()
+        self._selected.clear()
+        (self.path / 'details.bin.optional').write_bytes(b'')
         self.leftovers = {}
         self.cask_names = set()
         self.cask_identities = set()
@@ -307,20 +315,26 @@ class AppUninstallPlan:
         (self.path / 'owners.bin').write_bytes(b''.join(
             os.fsencode(value) + b'\0' for path, owner in self._owners.items()
             for value in (path,) + owner))
-        self._run('preview')
+        self._run('preview', prepare_menu=prepare_menu)
 
         options = (self.path / 'details.bin.options').read_bytes().split(b'\0')
         if options.pop() or len(options) != 2 * len(self.apps):
             raise ValueError('Incomplete leftover options.')
         approved = self._approved_identities()
+        self._snapshots = {**self._approved_identities('details.bin.optional'), **approved}
         for i, app in enumerate(self.apps):
             for personal in (False, True):
-                if personal and self.data_mode == '0':
-                    continue
                 for raw in options[2 * i + int(personal)].split(b'\n'):
-                    if raw:
-                        path = os.fsdecode(raw)
-                        self.leftovers.setdefault(path, Leftover(Path(app.path).stem, path, personal, raw in approved))
+                    if not raw:
+                        continue
+                    path = os.fsdecode(raw)
+                    self._scanned.add(path)
+                    if raw in approved:
+                        self._selected.add(path)
+                    if raw not in self._snapshots or (personal and self.data_mode == '0'):
+                        continue
+                    size = int(self._snapshots[raw][-1].split(b':', 1)[0])
+                    self.leftovers.setdefault(path, Leftover(app.name, path, personal, raw in approved, size))
         self._finish_preview()
 
     def choose_leftovers(self, paths):
@@ -330,19 +344,21 @@ class AppUninstallPlan:
         paths = set(paths)
         if not paths.issubset(self.leftovers):
             raise ValueError('Invalid leftover selection.')
-        previous = self._approved_identities()
         (self.path / 'details.bin.selected').write_bytes(b''.join(os.fsencode(p) + b'\0' for p in paths))
         self._run('choose', timeout=600)
-        # Editing the selection must not silently approve a replacement of
-        # an app or a path already included in the first preview.
-        for path, identity in self._approved_identities().items():
-            if path in previous and previous[path] != identity:
-                raise ValueError(text('选择期间文件已变化，请重新预览。',
-                                      'A target changed during selection. Preview again.'))
+        approved = self._approved_identities()
+        expected = {os.fsencode(app.path) for app in self.apps} | {os.fsencode(p) for p in paths}
+        if approved.keys() != expected or any(self._snapshots.get(p) != identity for p, identity in approved.items()):
+            raise ValueError(text('选择期间文件已变化，请重新预览。',
+                                  'A target changed during selection. Preview again.'))
+        self._selected = paths
         self._finish_preview()
 
-    def _approved_identities(self):
-        fields = (self.path / 'approved.bin').read_bytes().split(b'\0')
+    def _approved_identities(self, filename='approved.bin'):
+        data = (self.path / filename).read_bytes()
+        if not data and filename == 'details.bin.optional':
+            return {}
+        fields = data.split(b'\0')
         # ma_apps_record writes five NUL-terminated fields per target.
         if fields.pop() or not fields or len(fields) % 5:
             raise ValueError('Incomplete application identity records.')
@@ -381,6 +397,33 @@ class AppUninstallPlan:
         target.chmod(0o600)
         return target
 
+    def _check_leftovers(self, clean_leftovers):
+        """Check the original paths only. Never delete a new or recreated file."""
+        selected = self._selected if clean_leftovers else set()
+        removed = kept = 0
+        warnings = []
+        for path in sorted(self._scanned):
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                if path in selected:
+                    removed += 1
+                else:
+                    warnings.append((text('未选但已不存在', 'Unselected but missing'), path))
+            except OSError:
+                warnings.append((text('无法核实', 'Could not verify'), path))
+            else:
+                if path in selected:
+                    warnings.append((text('仍存在或已重新生成', 'Still present or recreated'), path))
+                else:
+                    kept += 1
+        if self._scanned:
+            print(text(f'残留复查 · 原路径已移除 {removed} 项 · 按选择保留 {kept} 项 · 需检查 {len(warnings)} 项',
+                       f'Leftover check · Removed {removed} · Kept {kept} · Check {len(warnings)}'))
+            for label, path in warnings:
+                print(f'  {label}  {_safe_text(path)}')
+        return not warnings
+
     def apply(self, timeout=600, clean_leftovers=True):
         if not self.reviewed:
             raise ValueError('Preview the application uninstall plan before applying it.')
@@ -391,7 +434,11 @@ class AppUninstallPlan:
                 raise ValueError('Homebrew executable changed after preview; select again.')
             if _cask_owners(self.apps, self.timeout) != self._owners:
                 raise ValueError('Homebrew application ownership changed after preview; select again.')
-            return self._run('apply', timeout, clean_leftovers=clean_leftovers)
+            try:
+                status = self._run('apply', timeout, clean_leftovers=clean_leftovers)
+            finally:
+                verified = self._check_leftovers(clean_leftovers)
+            return status if verified else 1
         finally:
             self.reviewed = False
 

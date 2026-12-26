@@ -46,7 +46,8 @@ identifiers and holds back sensitive data. The menu has a localized title.
 shared family exclusions and UUID container discovery. `lib/uninstall/batch.sh`
 and `lib/core/file_ops.sh` recheck UUID ownership at removal. The mactools
 adapter lets users select scanned caches, logs and personal data in fzf and presents the chosen
-paths before final confirmation. `lib/core/pkg_receipts.sh` adapts the same
+paths before final confirmation. It measures file lengths during the tree
+walk and snapshots unchecked candidates separately from approved targets. `lib/core/pkg_receipts.sh` adapts the same
 release's batch receipt parsing for large packages, checks extraction errors
 and stages the cache next to its destination. Other modules retain the base
 revision above.

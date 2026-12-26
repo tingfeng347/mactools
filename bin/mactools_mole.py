@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from mactools_runtime import text
 
-BUNDLE_SHA256 = '77ab387ec1ecb9efdd589c46e5ea81af6c7cdfeaa9678e7b9feeed3329785c88'
+BUNDLE_SHA256 = '89184c664e30e14f4a2de18b0a3fdfa83fa13ad3ff6403c96e16d4badec8732f'
 
 
 def mole_info():

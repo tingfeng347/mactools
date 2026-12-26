@@ -1265,7 +1265,8 @@ def execute_selection(brew, queries, opts, selected):
                 with_data = False
             app_plan = AppUninstallPlan(apps, opts.timeout, with_data=with_data,
                                        scan_timeout=opts.scan_timeout)
-            app_plan.preview()
+            app_plan.preview(prepare_menu=not (opts.yes or opts.dry_run or opts.keep_leftovers)
+                             and os.isatty(0) and os.isatty(1))
         # Mole's app uninstaller removes the cask registration itself. If both
         # views of one app were selected, run that uninstall just once.
         handled = {cask_identity(owner, token) for owner, token in app_plan.cask_identities} if app_plan else set()

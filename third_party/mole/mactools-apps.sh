@@ -39,6 +39,7 @@ import hashlib, os, stat, sys
 root = os.fsencode(sys.argv[1])
 hash_ = hashlib.sha256()
 pending = [root]
+size = 0
 try:
     while pending:
         path = pending.pop()
@@ -48,12 +49,14 @@ try:
         hash_.update((':'.join(str(value) for value in
             (info.st_dev, info.st_ino, info.st_mode, info.st_size,
              info.st_mtime_ns, info.st_ctime_ns))).encode() + b'\0')
-        if stat.S_ISLNK(info.st_mode):
+        if stat.S_ISREG(info.st_mode):
+            size += info.st_size
+        elif stat.S_ISLNK(info.st_mode):
             hash_.update(os.readlink(path) + b'\0')
         elif stat.S_ISDIR(info.st_mode):
             with os.scandir(path) as entries:
                 pending.extend(sorted((item.path for item in entries), reverse=True))
-    print(hash_.hexdigest())
+    print(str(size) + ':' + hash_.hexdigest())
 except OSError:
     sys.exit(1)
 PYTREE
@@ -134,6 +137,7 @@ brew_uninstall_cask() {
 
 ma_apps_preview() {
     local request="$1" details="$2" ledger="$3" casks="$4" with_data="$5" owners="$6"
+    local prepare_menu="${7:-0}"
     local path bundle name file
     for file in "$request" "$details" "$ledger" "$casks"; do ma_apps_private_file "$file" || return 2; done
     ma_apps_load_owners "$owners" || return $?
@@ -247,6 +251,13 @@ ma_apps_review() {
         if [[ "$kept_header" == false ]]; then
             ma_apps_text '保留的个人数据：' 'Personal data kept:'
             kept_header=true
+        fi
+        # Unchecked paths need the same snapshot as preselected ones, but
+        # must never enter the authorization ledger until explicitly chosen.
+        if [[ "$1" == preview && "${prepare_menu:-0}" == 1 && "$with_data" != 0 ]]; then
+            if ! ma_apps_record "$file" "$details.optional"; then
+                ma_apps_text '  无法核验，已禁止勾选：' '  Cannot verify, selection disabled:'
+            fi
         fi
         display="$file"
         [[ "$file" != "$HOME/"* ]] || display="~/${file#"$HOME/"}"

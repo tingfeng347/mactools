@@ -538,6 +538,65 @@ ma_apps_main "$@"
             plan.apply(30)
         self.assertTrue(path.exists())
 
+    def test_unchecked_personal_directory_replacement_invalidates_selection(self):
+        app = self.app('MyTool')
+        account = self.file('Library/Application Support/MyTool/account')
+        folder = account.parent
+        plan = self.plan(app)
+        plan.preview()
+        item = plan.leftovers[str(folder)]
+        self.assertFalse(item.selected)
+        self.assertEqual(item.size, len(b'fixture'))
+        self.assertNotIn(os.fsencode(folder), plan._approved_identities())
+        folder.rename(folder.with_name('original'))
+        self.file('Library/Application Support/MyTool/new')
+        with self.assertRaisesRegex(ValueError, 'changed during selection'):
+            plan.choose_leftovers([str(folder)])
+        with self.assertRaises(ValueError):
+            plan.apply(30)
+        self.assertTrue(app.exists())
+        self.assertTrue((folder / 'new').exists())
+
+    def test_unchecked_directory_content_change_invalidates_selection(self):
+        app = self.app('MyTool')
+        folder = self.file('Library/Application Support/MyTool/account').parent
+        plan = self.plan(app)
+        plan.preview()
+        self.file('Library/Application Support/MyTool/extra')
+        with self.assertRaisesRegex(ValueError, 'changed during selection'):
+            plan.choose_leftovers([str(folder)])
+        self.assertFalse(plan.reviewed)
+
+    def test_recheck_reports_recreated_paths_and_never_retries_deletion(self):
+        app = self.app('MyTool')
+        cache = self.file('Library/Caches/net.mactools.fixture/data')
+        self.file('Library/Logs/net.mactools.fixture/log')
+        self.file('Library/Application Support/MyTool/account')
+        plan = self.plan(app)
+        plan.preview()
+        apply = plan._run
+
+        def recreate(*args, **kwargs):
+            status = apply(*args, **kwargs)
+            self.assertFalse(cache.exists())
+            self.file('Library/Caches/net.mactools.fixture/new')
+            return status
+
+        with patch.object(plan, '_run', side_effect=recreate), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(plan.apply(30), 1)
+        self.assertIn('Removed 1 · Kept 1 · Check 1', output.getvalue())
+        self.assertIn(str(cache.parent), output.getvalue())
+        self.assertTrue((cache.parent / 'new').exists())
+        self.assertFalse(app.exists())
+
+    def test_recheck_does_not_mistake_access_errors_for_removal(self):
+        plan = self.plan(self.app('MyTool'))
+        plan._scanned = plan._selected = {'/unreadable'}
+        with patch('os.lstat', side_effect=PermissionError), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertFalse(plan._check_leftovers(True))
+        self.assertIn('Could not verify', output.getvalue())
+        self.assertIn('Removed 0', output.getvalue())
+
     def test_personal_menu_cannot_reauthorize_a_replaced_app(self):
         path = self.app('MyTool')
         self.file('Library/Application Support/MyTool/account')
