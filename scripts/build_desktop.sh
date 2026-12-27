@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a local, ad-hoc signed .app. No install, privilege change or package fetch.
+# Build a local, ad-hoc signed .app. Release builds include a pinned, relocatable Python runtime.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -25,6 +25,40 @@ plutil -lint "$app/Contents/Info.plist"
 cp desktop/Bridge/*.py "$resources/Bridge/"
 cp bin/ma bin/mactools*.py bin/mactools_mole.zip "$resources/bin/"
 cp NOTICE.md LICENSE "$resources/"
+
+if [[ "$mode" == release ]]; then
+    # Use a clean distribution, never the developer's site-packages.
+    case "$(uname -m)" in
+        arm64) cpu=aarch64; digest=2f11b8aa3726bdbd87dd9eb76568412faddf4f47e26913fa45d6a2e424972acd ;;
+        x86_64) cpu=x86_64; digest=b78a4c479f1964ec484880bee567568266f68da102269fb93a05fe8716b45f91 ;;
+        *) echo "Unsupported build architecture" >&2; exit 1 ;;
+    esac
+    archive="$build/runtime/$digest.tar.gz"
+    mkdir -p "$build/runtime"
+    if [[ ! -f "$archive" ]]; then
+        url="https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-$cpu-apple-darwin-install_only_stripped.tar.gz"
+        curl -fLsS --retry 2 --max-time 180 "$url" -o "$stage/runtime.tar.gz"
+        echo "$digest  $stage/runtime.tar.gz" | shasum -a 256 -c -
+        mv "$stage/runtime.tar.gz" "$archive"
+    fi
+    echo "$digest  $archive" | shasum -a 256 -c -
+    tar -xzf "$archive" -C "$resources" --exclude '*/site-packages/*' --exclude '*/ensurepip/*' \
+        --exclude '*/lib-dynload/_tkinter*' python/bin/python3.12 python/bin/python3 \
+        python/lib/libpython3.12.dylib python/lib/python3.12
+    runtime="$resources/python"
+    chmod -R go-w "$runtime"
+    find "$runtime/lib" -type f \( -name '*.so' -o -name '*.dylib' \) -exec codesign --force -s - {} +
+    codesign --force -s - "$runtime/bin/python3.12"
+    "$runtime/bin/python3" -I -B -c 'import ctypes, hashlib, json, plistlib, sqlite3, ssl, zlib'
+    # The bundled Terminal launcher must also work without Command Line Tools.
+    cat > "$resources/bin/ma" <<'LAUNCH'
+#!/bin/bash
+set -eu
+root="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$root/python/bin:$PATH"
+exec "$root/python/bin/python3" -E -s -B "$root/bin/mactools.py" "$@"
+LAUNCH
+fi
 for locale in en zh-Hans; do
     folder="$locale.lproj"
     plutil -lint "desktop/Resources/$folder/InfoPlist.strings"

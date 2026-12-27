@@ -10,14 +10,14 @@ The SwiftUI app provides Overview, Monitor, Uninstall and Clean. These native wi
 
 ## Build locally
 
-Use macOS 14 or later, a Swift 6 toolchain and Python 3.9+. Homebrew powers update checks and Homebrew cleanup. Some terminal selectors use fzf. From the repository root, run these commands.
+The app runs on macOS 14 or later. Building it requires Swift 6. Homebrew powers update checks and Homebrew cleanup. Some terminal selectors use fzf. From the repository root, run these commands.
 
 ```bash
 scripts/build_desktop.sh
 open desktop/.build/MacTools.app
 ```
 
-The script builds for the current architecture, copies the matching CLI modules, Mole source archive and licenses, then checks the ad hoc signature. It only replaces the local build in `desktop/.build/MacTools.app`. Your installed CLI and Applications folder remain unchanged. The build is unnotarized. At runtime it looks for Python 3 in the standard Homebrew directories and `/usr/bin`.
+The script builds for the current architecture, copies the matching CLI modules, Mole source archive and licenses, then checks the ad hoc signature. It only replaces the local build in `desktop/.build/MacTools.app`. Your installed CLI and Applications folder remain unchanged. The build is unnotarized. Release builds include [CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110). The build script downloads it once, verifies the architecture-specific SHA-256 digest and caches the archive. Debug builds and source tests still use local Python 3.9+.
 
 In Settings, pick a preview for System, Light or Dark. Set the language to System, Simplified Chinese or English. Page and appearance changes respect Reduce Motion. Preferences are separate from CLI settings. Use ⌘, for Settings, ⌘F to focus search and ⌘R to refresh. Sampling defaults to 2 seconds. Choose a preset from the menu or adjust the interval in half-second steps from 0.5 to 60 seconds.
 
@@ -31,11 +31,13 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 
 - **Overview** shows one minute of load and network history, memory and disk use. A dash indicates an unavailable measurement, including rates during warm-up. Shortcuts reflect the latest checks in the current session.
 - **Monitor** supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
-- **Uninstall** scans a selected app and groups its leftovers. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
-- **Clean** scans only selected categories. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
+- **Uninstall** checks the local app bundle by default. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
+- **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
 - **Software and Tools** lists available updates and runs diagnostics, including network checks. Install, upgrade, package removal, AI clients, mirrors and optimization open the bundled CLI in Terminal.
 
 ## Confirmation and permissions
+
+Both options reset when you leave the page. Extended scans and actual operations may trigger macOS permission prompts. Basic scans do not require granting Full Disk Access in advance.
 
 A dedicated Python process owns each preview. Dismissing a preview, leaving a page or quitting discards any unconfirmed plan. Uninstall rechecks the app, ownership and selected paths. Clean uses the reviewed commands and plan objects. The window blocks duplicate submissions and dismissal while applying a plan. Actions that require interactive authorization must be selected and confirmed again in Terminal. The app never collects administrator passwords.
 

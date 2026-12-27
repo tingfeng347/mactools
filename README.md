@@ -41,7 +41,7 @@ scripts/build_desktop.sh
 open desktop/.build/MacTools.app
 ```
 
-构建需要 Swift 6 和 Python 3.9+。详见[桌面版截图、权限和测试说明](desktop/README.md)。现有 Homebrew 和脚本安装方式仍只安装命令行工具。
+构建需要 Swift 6。Release 版自带 Python，基础功能可直接运行。详见[桌面版截图、权限和测试说明](desktop/README.md)。现有 Homebrew 和脚本安装方式仍只安装命令行工具。
 
 ## 终端界面
 

@@ -160,8 +160,11 @@ private final class BridgeChild: Sendable {
         }
         #endif
         let files = FileManager.default
+        let embedded = Self.resources.appendingPathComponent("python/bin/python3")
+        let bundled = Bundle.main.bundleURL.pathExtension == "app" && files.isExecutableFile(atPath: embedded.path)
+        let interpreters = bundled ? [embedded.path] : ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
         guard files.isReadableFile(atPath: script.path),
-              let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+              let python = interpreters
                 .first(where: { files.isExecutableFile(atPath: $0) }) else { throw unavailable }
 
         let task = Process()
@@ -172,6 +175,7 @@ private final class BridgeChild: Sendable {
             ["HOME", "TMPDIR", "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"].contains($0.key)
         }
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if bundled { env["PATH"] = embedded.deletingLastPathComponent().path + ":" + (env["PATH"] ?? "") }
         env["LANG"] = "en_US.UTF-8"
         env["MACTOOLS_LANG"] = language
         env["MACTOOLS_DESKTOP_APP"] = Bundle.main.bundleURL.path

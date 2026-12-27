@@ -14,7 +14,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           cd "$RUNNER_TEMP"
           "$app/Contents/Resources/bin/ma" --version
-          python3 -I -B -u "$app/Contents/Resources/Bridge/mactools_desktop.py" categories |
+          "$app/Contents/Resources/python/bin/python3" -I -B -u "$app/Contents/Resources/Bridge/mactools_desktop.py" categories |
             python3 -c 'import json,sys; assert any(c["id"]=="xcode-derived" for c in json.load(sys.stdin)["data"])'
   test:
     strategy:

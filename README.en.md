@@ -41,7 +41,7 @@ scripts/build_desktop.sh
 open desktop/.build/MacTools.app
 ```
 
-Use Swift 6 and Python 3.9+. See the [desktop guide](desktop/README.en.md) for screenshots, permissions and tests. The Homebrew and shell installers continue to install only the CLI.
+Build with Swift 6. Release builds include Python. See the [desktop guide](desktop/README.en.md) for screenshots, permissions and tests. The Homebrew and shell installers continue to install only the CLI.
 
 ## Terminal interface
 
