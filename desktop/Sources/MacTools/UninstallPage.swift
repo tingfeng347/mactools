@@ -1,0 +1,405 @@
+import SwiftUI
+
+extension InstalledApp {
+    func matchesIdentity(of app: InstalledApp) -> Bool {
+        id == app.id && path == app.path && bundleID == app.bundleID
+            && name == app.name && version == app.version && store == app.store
+    }
+}
+
+enum AppSort: String, CaseIterable {
+    case name, size
+
+    func precedes(_ lhs: InstalledApp, _ rhs: InstalledApp) -> Bool {
+        if self == .size, lhs.size != rhs.size { return (lhs.size ?? -1) > (rhs.size ?? -1) }
+        let compare = lhs.name.localizedStandardCompare(rhs.name)
+        return compare == .orderedSame ? lhs.path < rhs.path : compare == .orderedAscending
+    }
+}
+
+enum ResidualGroup: String, CaseIterable, Identifiable {
+    case cache, log, preferences, data, other
+    var id: String { rawValue }
+
+    func title(_ lang: Language) -> String {
+        switch self {
+        case .cache: lang("缓存", "Caches")
+        case .log: lang("日志", "Logs")
+        case .preferences: lang("偏好设置", "Preferences")
+        case .data: lang("个人数据", "Personal data")
+        case .other: lang("其他文件", "Other files")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .cache: "square.3.layers.3d"
+        case .log: "doc.text"
+        case .preferences: "slider.horizontal.3"
+        case .data: "person.crop.circle"
+        case .other: "folder"
+        }
+    }
+}
+
+struct ResidualSelection {
+    let preview: UninstallPreview
+    private(set) var paths: Set<String>
+
+    init(_ preview: UninstallPreview) {
+        self.preview = preview
+        paths = Set(preview.leftovers.filter { $0.selected && !$0.personal }.map(\.path))
+    }
+
+    func items(_ group: ResidualGroup) -> [Residual] {
+        preview.leftovers.filter { (ResidualGroup(rawValue: $0.kind) ?? .other) == group }
+    }
+
+    var chosen: [Residual] { preview.leftovers.filter { paths.contains($0.path) } }
+    var size: Int64? { Metric.sum([preview.app.size] + chosen.map(\.size)) }
+
+    mutating func set(_ items: [Residual], _ selected: Bool) {
+        let values = items.map(\.path)
+        if selected { paths.formUnion(values) } else { paths.subtract(values) }
+    }
+}
+
+struct UninstallPage: View {
+    @Environment(DesktopModel.self) private var model
+    @Environment(\.language) private var lang
+    @Environment(\.palette) private var colors
+    @ViewState private var applications: [InstalledApp]?
+    @ViewState private var error: String?
+    @ViewState private var query = ""
+    @ViewState private var sort: AppSort = .name
+    @ViewState private var selected: InstalledApp?
+    @ViewState private var appLoading = false
+
+    private var filtered: [InstalledApp] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (applications ?? []).filter {
+            term.isEmpty || $0.name.localizedCaseInsensitiveContains(term)
+                || $0.bundleID.localizedCaseInsensitiveContains(term)
+                || $0.path.localizedCaseInsensitiveContains(term)
+        }.sorted(by: sort.precedes)
+    }
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Heading(lang("应用卸载", "Uninstall apps")) {
+                SearchField(lang("搜索应用", "Search applications"), query: $query, id: "app.search")
+                    .frame(maxWidth: 330)
+                    .disabled(appLoading)
+            }
+            if let error {
+                Placeholder(title: lang("无法列出应用", "Cannot list applications"), symbol: "exclamationmark.triangle",
+                            detail: error, retry: model.reload).panelCard()
+            } else if let apps = applications {
+                GeometryReader { proxy in
+                    HStack(spacing: 14) {
+                        list(filtered)
+                            .frame(width: max(321, (proxy.size.width - 14) * 0.44))
+                            .panelCard()
+                            .disabled(appLoading)
+                        Group {
+                            if let selected {
+                                UninstallDetail(app: selected, planning: $appLoading) { self.selected = nil }
+                                    .id(selected.id)
+                            } else {
+                                Placeholder(title: apps.isEmpty ? lang("暂无可卸载的应用", "No removable apps") :
+                                                lang("选择应用查看卸载内容", "Select an app to review its files"),
+                                            symbol: "square.grid.2x2")
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .panelCard()
+                    }
+                }
+            } else {
+                Placeholder(title: lang("正在查找应用", "Finding applications")).panelCard()
+            }
+        }
+        .task(id: model.refresh) {
+            error = nil
+            applications = nil
+            appLoading = false
+            let bridge = Bridge(language: lang.rawValue)
+            defer { bridge.cancel() }
+            do {
+                let apps = try await bridge.request(["apps"], as: [InstalledApp].self)
+                guard !Task.isCancelled else { return }
+                applications = apps
+                selected = apps.first { $0.id == selected?.id }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+        .onChange(of: query) {
+            if !appLoading, let selected, !filtered.contains(selected) { self.selected = nil }
+        }
+    }
+
+    private func list(_ apps: [InstalledApp]) -> some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(lang("全部应用", "Applications")).font(.system(size: 18, weight: .semibold))
+                Text(String(apps.count)).foregroundStyle(colors.secondary)
+                Spacer(minLength: 2)
+                Picker(lang("排序", "Sort"), selection: $sort) {
+                    Text(lang("按名称", "Name")).tag(AppSort.name)
+                    Text(lang("按大小", "Size")).tag(AppSort.size)
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier("app.sort")
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 45)
+            if apps.isEmpty {
+                Placeholder(title: lang("未找到匹配项", "No matches"), symbol: "magnifyingglass")
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 1) {
+                        ForEach(apps) { app in
+                            let active = selected?.id == app.id
+                            Button { selected = app } label: {
+                                HStack(spacing: 10) {
+                                    AppIcon(app: app).frame(width: 32, height: 32)
+                                    Text(app.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    Text(Metric.size(app.size)).font(.system(size: 13)).fixedSize()
+                                        .foregroundStyle(colors.secondary)
+                                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(colors.secondary)
+                                }
+                                .padding(.horizontal, 11)
+                                .frame(height: 52)
+                            }
+                            .buttonStyle(HoverStyle(selected: active))
+                            .help(app.path)
+                            .accessibilityIdentifier("app.row." + app.id)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+    }
+}
+
+private struct AppIcon: View {
+    @Environment(\.palette) private var colors
+    let app: InstalledApp
+    @ViewState private var icon: NSImage?
+
+    var body: some View {
+        Group {
+            if let icon { Image(nsImage: icon).resizable() }
+            else {
+                Image(systemName: "app.dashed").resizable().scaledToFit()
+                    .foregroundStyle(colors.secondary)
+                    .padding(4)
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: app.id) {
+            icon = FileManager.default.isReadableFile(atPath: app.path)
+                ? NSWorkspace.shared.icon(forFile: app.path) : nil
+        }
+    }
+}
+
+private struct UninstallDetail: View {
+    @Environment(DesktopModel.self) private var model
+    @Environment(\.language) private var lang
+    @Environment(\.palette) private var colors
+    let app: InstalledApp
+    @Binding var planning: Bool
+    let clearSelection: () -> Void
+    @ViewState private var session: Bridge?
+    @ViewState private var selection: ResidualSelection?
+    @ViewState private var error: String?
+    @ViewState private var attempt = 0
+    @ViewState private var review: ReviewSession?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 15) {
+                AppIcon(app: app).frame(width: 60, height: 60)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(app.name).font(.system(size: 20, weight: .bold)).lineLimit(1)
+                    Text([app.version, selection?.preview.source ?? ""].filter { !$0.isEmpty }
+                        .joined(separator: "   ·   "))
+                        .font(.system(size: 14)).foregroundStyle(colors.secondary).lineLimit(1)
+                    Text(app.path).font(.system(size: 12)).foregroundStyle(colors.secondary)
+                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                }
+                .help(app.path)
+            }
+            Rule()
+            if let error {
+                Placeholder(title: lang("无法生成卸载计划", "Unable to preview"), symbol: "exclamationmark.triangle",
+                            detail: error, retry: { attempt += 1 })
+            } else if let selection, let session {
+                ResidualList(selection: Binding(get: { self.selection ?? selection }, set: { self.selection = $0 }))
+                    .disabled(planning)
+                Rule()
+                HStack {
+                    Text(lang("已选 ", "Selected ") + Metric.size(selection.size))
+                        .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer(minLength: 4)
+                    Button(planning ? lang("正在准备…", "Preparing…") : lang("查看卸载计划", "Review uninstall")) {
+                        guard !planning else { return }
+                        planning = true
+                        Task { await prepare(selection, session) }
+                    }
+                    .buttonStyle(PrimaryStyle())
+                    .disabled(planning)
+                    .accessibilityIdentifier("app.review")
+                }
+            } else {
+                Placeholder(title: lang("正在检查残留文件", "Checking leftovers"))
+            }
+        }
+        .padding(20)
+        .task(id: attempt) {
+            error = nil
+            selection = nil
+            session?.cancel()
+            let bridge = Bridge(language: lang.rawValue)
+            session = bridge
+            do {
+                let data = try await bridge.request(["uninstall", app.id], as: UninstallPreview.self)
+                guard !Task.isCancelled, session === bridge else { return }
+                guard data.app.matchesIdentity(of: app) else {
+                    throw BridgeError(message: lang("应用已变化，请刷新列表。", "The application changed. Refresh the list."))
+                }
+                selection = ResidualSelection(data)
+            } catch {
+                guard !Task.isCancelled, session === bridge else { return }
+                bridge.cancel()
+                self.error = error.localizedDescription
+            }
+        }
+        .sheet(item: $review) { review in
+            ReviewSheet(session: review) { outcome in
+                switch outcome {
+                case .cancelled: attempt += 1
+                case .attempted: model.reload()
+                case .terminal: clearSelection()
+                }
+            }
+        }
+        .onDisappear {
+            if !model.applying { session?.cancel() }
+            session = nil
+        }
+    }
+
+    private func prepare(_ selection: ResidualSelection, _ bridge: Bridge) async {
+        let chosen = selection.chosen
+        do {
+            let plan = try await bridge.send(.choose(chosen.map(\.path)), as: ReviewedPlan.self)
+            guard bridge === session else { return }
+            let kind = ReviewSession.Kind.uninstall(name: app.name, personal: chosen.contains(where: \.personal))
+            review = ReviewSession(kind, plan: plan, owner: bridge)
+        } catch {
+            guard bridge === session else { return }
+            bridge.cancel()
+            self.error = error.localizedDescription
+        }
+        planning = false
+    }
+}
+
+private struct ResidualList: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.language) private var lang
+    @Binding var selection: ResidualSelection
+    @ViewState private var expanded: Set<ResidualGroup> = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(lang("卸载内容", "Items to remove")).font(.system(size: 17, weight: .semibold))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Image(systemName: "shippingbox").foregroundStyle(colors.blue).frame(width: 24)
+                        Text(lang("应用本体", "Application"))
+                        Spacer()
+                        Toggle(lang("应用本体", "Application"), isOn: .constant(true))
+                            .labelsHidden().disabled(true)
+                        size(selection.preview.app.size)
+                    }
+                    .frame(height: 46)
+                    ForEach(ResidualGroup.allCases) { group in
+                        let items = selection.items(group)
+                        if !items.isEmpty {
+                            Rule()
+                            row(group, items)
+                        }
+                    }
+                    if selection.preview.requiresAdmin {
+                        Text(lang("此应用需要管理员授权，请在终端使用 ma remove。",
+                                  "This app requires authorization. Use ma remove in Terminal."))
+                            .font(.system(size: 13))
+                            .foregroundStyle(colors.secondary).padding(.vertical, 10)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ group: ResidualGroup, _ items: [Residual]) -> some View {
+        let open = expanded.contains(group)
+        let count = items.filter { selection.paths.contains($0.path) }.count
+        return VStack(spacing: 6) {
+            HStack {
+                Button {
+                    if open { expanded.remove(group) } else { expanded.insert(group) }
+                } label: {
+                    HStack {
+                        Image(systemName: group.symbol).frame(width: 24)
+                            .foregroundStyle(group == .log || group == .data ? colors.orange : colors.violet)
+                        Text(group.title(lang))
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(colors.secondary)
+                        if items.count > 1 {
+                            Text("\(count)/\(items.count)").font(.system(size: 12)).foregroundStyle(colors.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("app.expand." + group.id)
+                Toggle(group.title(lang), isOn: Binding(
+                    get: { count == items.count }, set: { selection.set(items, $0) }
+                ))
+                .labelsHidden().accessibilityIdentifier("app.kind." + group.id)
+                size(Metric.sum(items.map(\.size)))
+            }
+            .frame(height: 46)
+            if open {
+                ForEach(items) { item in
+                    HStack(alignment: .firstTextBaseline) {
+                        Toggle(item.path, isOn: Binding(get: { selection.paths.contains(item.path) },
+                                                        set: { selection.set([item], $0) }))
+                            .labelsHidden()
+                            .accessibilityIdentifier("app.path." + item.path)
+                        Text(verbatim: item.path).font(.system(size: 12, design: .monospaced))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        size(item.size)
+                    }
+                    .padding(.bottom, 10)
+                }
+            }
+        }
+    }
+
+    private func size(_ bytes: Int64?) -> some View {
+        Text(Metric.size(bytes)).font(.system(size: 14)).frame(width: 82, alignment: .trailing)
+    }
+}

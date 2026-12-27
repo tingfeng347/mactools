@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#dadce1"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#363941"/><stop offset="1" stop-color="#17181d"/>
+    </linearGradient>
+    <linearGradient id="pulse">
+      <stop stop-color="#6dc6ff"/><stop offset=".52" stop-color="#789bff"/><stop offset="1" stop-color="#c9a1ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="99" y="105" width="826" height="826" rx="196" fill="#babdc4"/>
+  <rect x="99" y="93" width="826" height="826" rx="196" fill="url(#metal)"/>
+  <rect x="178" y="174" width="668" height="668" rx="131" fill="url(#glass)"/>
+  <path d="M258 594h73l87-230 95 293 95-241 87 178h71"
+        fill="none" stroke="url(#pulse)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="733" cy="288" r="32" fill="#ffa876"/>
+</svg>
