@@ -45,7 +45,7 @@ struct Dashboard: View {
 
     private var updateLabel: String {
         guard let count = model.updates?.count else { return lang("检查更新", "Check for updates") }
-        return count == 0 ? lang("已是最新", "Up to date") : lang("\(count) 个可用更新", "\(count) available")
+        return count == 0 ? lang("暂无可用更新", "No updates available") : lang("\(count) 个可用更新", "\(count) available")
     }
 
     private var cleanupLabel: String {

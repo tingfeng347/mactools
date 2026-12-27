@@ -198,6 +198,7 @@ private struct WindowControls: View {
     @Environment(\.palette) private var colors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewState private var help = false
     let darkTarget: Bool
     private let modeWidth: CGFloat = 33
     private let modeGap: CGFloat = 1
@@ -231,7 +232,7 @@ private struct WindowControls: View {
                     .accessibilityIdentifier("appearance.system")
                 Button(lang("设置…", "Settings…")) { model.navigate(to: .settings) }
                 Divider()
-                Button(lang("在终端查看帮助", "Show help in Terminal")) { model.terminal(["--help"]) }
+                Button(lang("使用指南", "Getting started")) { help = true }
                 Button(lang("关于 MacTools", "About MacTools")) {
                     NSApplication.shared.orderFrontStandardAboutPanel(nil)
                 }
@@ -248,6 +249,7 @@ private struct WindowControls: View {
         .animation(reduceMotion ? nil : DesktopMotion.slide, value: refreshable)
         .padding(.trailing, 20)
         .frame(height: 65)
+        .sheet(isPresented: $help) { GettingStarted() }
     }
 
     private func mode(_ mode: Appearance, symbol: String, label: String) -> some View {

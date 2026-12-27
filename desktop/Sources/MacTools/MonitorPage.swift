@@ -244,7 +244,7 @@ private struct StopProcess: View {
             } else if model.applying {
                 ProgressView(lang("正在处理…", "Sending signal…")).frame(maxWidth: .infinity)
             } else {
-                Toggle(lang("强制退出 (SIGKILL)", "Force quit (SIGKILL)"), isOn: $force)
+                Toggle(lang("强制退出", "Force quit"), isOn: $force)
                 Text(force
                      ? lang("强制退出会立即中断进程，未保存的更改将丢失。", "Force quit stops the process immediately. Unsaved work will be lost.")
                      : lang("向进程发送 SIGTERM 请求退出。未保存的更改可能丢失。", "Request termination with SIGTERM. Unsaved work may be lost."))
