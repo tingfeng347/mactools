@@ -356,6 +356,7 @@ ma_apps_main "$@"
         path = self.app()
         plan = self.plan(path, interactive=False)
         plan.preview()
+        plan.choose_leftovers([])
         record = plan.path / 'details.bin'
         fields = record.read_bytes().split(b'|')
         fields[7] = b'true'
@@ -366,6 +367,98 @@ ma_apps_main "$@"
         engine.assert_not_called()
         self.assertTrue(path.is_dir())
         self.assertFalse(plan.reviewed)
+
+    def test_headless_unverifiable_cache_is_kept_and_not_selectable(self):
+        path = self.app('draw.io')
+        keep = self.file('shared/data')
+        link = self.home / 'Library/Caches/net.mactools.fixture'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(keep.parent)
+        pref = self.file('Library/Preferences/net.mactools.fixture.plist')
+        plan = self.plan(path, interactive=False)
+        plan.preview()
+        self.assertEqual(plan.skipped, {str(link)}, self.output)
+        self.assertNotIn(str(link), plan.leftovers)
+        self.assertFalse(plan.leftovers[str(pref)].selected)
+        self.assertEqual(set(plan._approved_identities()), {os.fsencode(path)})
+        with self.assertRaisesRegex(ValueError, 'Invalid leftover'):
+            plan.choose_leftovers([str(link)])
+        self.assertFalse(plan.reviewed)
+        plan.preview()
+        plan.choose_leftovers([str(pref)])
+        self.assertEqual(set(plan._approved_identities()), {os.fsencode(path), os.fsencode(pref)})
+        self.assertEqual(plan.apply(30), 0, self.output)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(keep.read_bytes(), b'fixture')
+        self.assertFalse(pref.exists())
+
+    def test_headless_unreadable_leftovers_do_not_block_verified_app(self):
+        path = self.app('draw.io')
+        cache = self.file('Library/Caches/net.mactools.fixture/payload').parent
+        data = self.file('Library/Application Support/net.mactools.fixture/profile').parent
+        for folder in (cache, data):
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o700)
+        if os.access(cache, os.R_OK):
+            self.skipTest('Test requires unprivileged directory access.')
+        plan = self.plan(path, interactive=False)
+        plan.preview()
+        self.assertEqual(plan.skipped, {str(cache), str(data)}, self.output)
+        self.assertFalse(plan.leftovers)
+        plan.choose_leftovers([])
+        self.assertEqual(plan.apply(30, clean_leftovers=False), 0, self.output)
+        self.assertTrue(cache.exists() and data.exists())
+
+    def test_headless_cache_needs_choice_and_cannot_change_after_preview(self):
+        path = self.app('draw.io')
+        cache = self.file('Library/Caches/net.mactools.fixture/payload')
+        plan = self.plan(path, interactive=False)
+        plan.preview()
+        self.assertIn(str(cache.parent), plan.leftovers)
+        self.assertEqual(set(plan._approved_identities()), {os.fsencode(path)})
+        with self.assertRaises(ValueError):
+            plan.apply(30)
+        self.assertTrue(path.exists() and cache.exists())
+        plan.preview()
+        cache.write_bytes(b'other data')
+        with self.assertRaisesRegex(ValueError, 'changed during selection'):
+            plan.choose_leftovers([str(cache.parent)])
+        self.assertFalse(plan.reviewed)
+        self.assertTrue(path.exists() and cache.exists())
+
+    def test_headless_cannot_skip_unreadable_app(self):
+        path = self.app('draw.io')
+        folder = self.file('Applications/draw.io.app/Contents/Private/data').parent
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        if os.access(folder, os.R_OK):
+            self.skipTest('Test requires unprivileged directory access.')
+        plan = self.plan(path, interactive=False)
+        with self.assertRaises(ValueError):
+            plan.preview()
+        self.assertFalse(plan.reviewed)
+        self.assertIn('Cannot verify the app', self.output)
+        self.assertTrue(path.exists())
+
+    def test_preview_formats_all_paths_without_worker_directory_and_respects_interrupts(self):
+        paths = [str(self.file('system/record ' + str(i))) for i in range(4)]
+        script = r'''
+source "$1"
+mktemp() {
+    if [[ "$1" == "-d" ]]; then return "$FAIL_RC"; fi
+    /usr/bin/mktemp "$@"
+}
+format_uninstall_preview_path() { printf "%s" "$1"; }
+_uninstall_print_preview_paths "$2" "  "
+'''
+        for rc, expected in (('1', 0), ('130', 130), ('143', 143)):
+            with self.subTest(rc=rc):
+                result = subprocess.run(['/bin/bash', '-c', script, 'test',
+                                         str(ROOT / 'third_party/mole/mactools-apps.sh'), '\n'.join(paths)],
+                                        env=dict(self.env, TMPDIR=str(self.home), FAIL_RC=rc),
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [] if expected else ['  ' + p for p in paths])
 
     def test_keep_data_removes_discovered_cache_but_keeps_preferences(self):
         path = self.app()

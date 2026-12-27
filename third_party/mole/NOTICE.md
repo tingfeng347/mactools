@@ -38,6 +38,13 @@ Changes made by the mactools contributors on 2026-10-20:
   Administrative commands are restricted to the selected task and acquire
   credentials only when an approved operation actually needs them.
 
+On 2026-12-27 mactools added a desktop-only manual selection mode to
+the app adapter. It snapshots candidates separately, excludes unverifiable
+paths and rechecks the selected files before confirmation. In
+`lib/uninstall/batch.sh`, path formatting falls back to sequential output
+if a temporary worker directory cannot be created. The directory helper
+in `lib/core/base.sh` preserves the exit status of `mktemp` to propagate interrupts.
+
 On 2026-12-26 mactools backported parts of Mole V1.78.0
 (`4dd5c5a7cd04e9e3d9f1d7a4c912fc546a0b938b`) for app removal.
 The personal-data policy in `lib/uninstall/review.sh` selects app-owned

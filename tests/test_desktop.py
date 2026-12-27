@@ -254,7 +254,7 @@ class PlanTests(unittest.TestCase):
         self.channel = Mock()
         self.channel.read.side_effect = [{'paths': ['/data']}, {'command': 'apply'}]
         self.channel.output.return_value = 'Reviewed targets'
-        self.plan = Mock(requires_admin=False, cask_identities=set())
+        self.plan = Mock(requires_admin=False, cask_identities=set(), skipped=set())
         self.plan.reviewed_size.return_value = 10
         self.plan.leftovers = {'/data': Leftover('Demo', '/data', True, True, 8)}
         self.plan.apply.return_value = 0
@@ -282,6 +282,20 @@ class PlanTests(unittest.TestCase):
         self.plan.choose_leftovers.assert_called_once_with([])
         self.plan.apply.assert_not_called()
         self.plan.close.assert_called_once()
+
+    def test_only_verified_cache_is_suggested_and_skipped_paths_are_visible(self):
+        self.plan.skipped = {'/unsafe'}
+        self.plan.leftovers['/cache'] = Leftover('Demo', '/cache', False, False, 5)
+        self.channel.read.side_effect = [{'paths': ['/cache']}, EOFError]
+        with self.assertRaises(EOFError):
+            plans.uninstall(self.channel, 'key')
+        preview, review = [call.args[0] for call in self.channel.send.call_args_list]
+        self.assertEqual(preview['skipped'], ['/unsafe'])
+        self.assertEqual([p['path'] for p in preview['leftovers'] if p['selected']], ['/cache'])
+        self.assertIn('/unsafe', review['output'])
+        self.assertEqual(review['size'], 15)
+        self.plan.choose_leftovers.assert_called_once_with(['/cache'])
+        self.plan.apply.assert_not_called()
 
     def test_unapproved_leftovers_are_rejected(self):
         for invalid in (['/data', '/data'], ['/elsewhere'], [0], '/data'):

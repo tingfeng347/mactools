@@ -19,6 +19,21 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     #expect(AppSort.name.precedes(original, app(name: "Zoo")))
 }
 
+@Test func skippedItemsCannotBeProposedOrCountedEvenIfRepeatedInTheList() throws {
+    let payload = """
+    {"app":{"id":"1","name":"Demo","path":"/Demo.app","version":"1","bundleID":"org.demo","size":123,"store":false},
+     "source":"Local","requiresAdmin":false,"output":"","skipped":["/link"],
+     "leftovers":[{"path":"/link","kind":"cache","size":20,"selected":true,"personal":false}]}
+    """
+    let preview = try JSONDecoder().decode(UninstallPreview.self, from: Data(payload.utf8))
+    var selection = ResidualSelection(preview)
+    #expect(selection.items(.cache).isEmpty)
+    selection.set(preview.leftovers, true)
+    #expect(selection.paths.isEmpty)
+    #expect(selection.chosen.isEmpty)
+    #expect(selection.size == 123)
+}
+
 @Test func residualSelectionKeepsPersonalDataOptInAndSeparatePaths() {
     let a = Residual(path: "/example/cache/a", kind: "cache", size: 15, personal: false, selected: true)
     let b = Residual(path: "/example/cache/b", kind: "cache", size: 22, personal: false, selected: false)

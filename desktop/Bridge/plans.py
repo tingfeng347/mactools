@@ -66,11 +66,14 @@ def uninstall(channel, app_id):
         plan.preview(prepare_menu=True)
         size = plan.reviewed_size(app.path)
         source = 'Homebrew' if plan.cask_identities else 'App Store' if app.store else 'Local'
+        # Suggested checkmarks are UI state only. The initial scan authorizes
+        # no leftovers, and personal files always require explicit opt-in.
         leftovers = [dict(path=item.path, size=item.size, kind=_kind(item), personal=item.personal,
-                          selected=item.selected and not item.personal)
+                          selected=not item.personal)
                      for item in plan.leftovers.values()]
+        skipped = sorted(plan.skipped)
         channel.send(dict(app=_application(app, size), source=source, leftovers=leftovers,
-                          requiresAdmin=plan.requires_admin, output=channel.output(review=True)))
+                          skipped=skipped, requiresAdmin=plan.requires_admin, output=channel.output(review=True)))
         paths = channel.read('choose')['paths']
         if (not isinstance(paths, list) or any(not isinstance(p, str) for p in paths)
                 or len(set(paths)) != len(paths) or not set(paths).issubset(plan.leftovers)):
@@ -78,7 +81,12 @@ def uninstall(channel, app_id):
         plan.choose_leftovers(paths)
         total = size + sum(plan.leftovers[path].size for path in paths)
         admin = plan.requires_admin
-        channel.send(dict(output=channel.output(review=True), size=total,
+        output = channel.output(review=True)
+        if skipped:
+            output += '\n\n' + text('以下项目无法核验，已排除在卸载计划外',
+                                    'Excluded from removal because verification failed')
+            output += ''.join('\n  ' + path for path in skipped)
+        channel.send(dict(output=output, size=total,
                           canApply=not admin, requiresTerminal=admin))
         if admin:
             return

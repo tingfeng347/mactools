@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from mactools_runtime import signal_group as _signal_engine_group, stop_group, text
 
-BUNDLE_SHA256 = '89184c664e30e14f4a2de18b0a3fdfa83fa13ad3ff6403c96e16d4badec8732f'
+BUNDLE_SHA256 = 'e3c35804fa1a3f74ec75cefe7f3a7e14908e37ce283e80001d762da88bda67bf'
 
 
 def mole_info():

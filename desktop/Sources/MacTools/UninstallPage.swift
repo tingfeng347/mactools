@@ -44,22 +44,25 @@ enum ResidualGroup: String, CaseIterable, Identifiable {
 
 struct ResidualSelection {
     let preview: UninstallPreview
+    private let candidates: [Residual]
     private(set) var paths: Set<String>
 
     init(_ preview: UninstallPreview) {
         self.preview = preview
-        paths = Set(preview.leftovers.filter { $0.selected && !$0.personal }.map(\.path))
+        let excluded = Set(preview.skipped ?? [])
+        candidates = preview.leftovers.filter { !excluded.contains($0.path) }
+        paths = Set(candidates.filter { $0.selected && !$0.personal }.map(\.path))
     }
 
     func items(_ group: ResidualGroup) -> [Residual] {
-        preview.leftovers.filter { (ResidualGroup(rawValue: $0.kind) ?? .other) == group }
+        candidates.filter { (ResidualGroup(rawValue: $0.kind) ?? .other) == group }
     }
 
-    var chosen: [Residual] { preview.leftovers.filter { paths.contains($0.path) } }
+    var chosen: [Residual] { candidates.filter { paths.contains($0.path) } }
     var size: Int64? { Metric.sum([preview.app.size] + chosen.map(\.size)) }
 
     mutating func set(_ items: [Residual], _ selected: Bool) {
-        let values = items.map(\.path)
+        let values = Set(items.map(\.path)).intersection(candidates.map(\.path))
         if selected { paths.formUnion(values) } else { paths.subtract(values) }
     }
 }
@@ -239,8 +242,7 @@ private struct UninstallDetail: View {
             }
             Rule()
             if let error {
-                Placeholder(title: lang("无法生成卸载计划", "Unable to preview"), symbol: "exclamationmark.triangle",
-                            detail: error, retry: { attempt += 1 })
+                PreviewFailure(message: error) { attempt += 1 }
             } else if let selection, let session {
                 ResidualList(selection: Binding(get: { self.selection ?? selection }, set: { self.selection = $0 }))
                     .disabled(planning)
@@ -313,11 +315,60 @@ private struct UninstallDetail: View {
     }
 }
 
+private struct PreviewFailure: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.language) private var lang
+    @ViewState private var expanded = false
+    let message: String
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label {
+                Text(lang("无法生成卸载计划", "Unable to preview")).font(.headline)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(colors.orange)
+            }
+            Text(verbatim: String(message.prefix { !$0.isNewline }))
+                .foregroundStyle(colors.secondary)
+                .lineLimit(3)
+                .textSelection(.enabled)
+            Text(lang("尚未卸载任何文件。可重试，或刷新应用列表后重新选择。",
+                      "Nothing was removed. Retry or refresh the list and select the app again."))
+                .font(.callout).foregroundStyle(colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    Label(lang("错误详情", "Error details"), systemImage: expanded ? "chevron.down" : "chevron.right")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("app.error.detail")
+                Spacer()
+                Button(lang("重试", "Retry"), action: retry)
+                    .buttonStyle(PrimaryStyle())
+                    .accessibilityIdentifier("app.retry")
+            }
+            if expanded {
+                OutputText(value: message)
+                    .background(colors.background, in: RoundedRectangle(cornerRadius: 10))
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, 6)
+    }
+}
+
 private struct ResidualList: View {
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     @Binding var selection: ResidualSelection
     @ViewState private var expanded: Set<ResidualGroup> = []
+    @ViewState private var showSkipped = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -340,6 +391,10 @@ private struct ResidualList: View {
                             row(group, items)
                         }
                     }
+                    if let skipped = selection.preview.skipped, !skipped.isEmpty {
+                        Rule()
+                        excludedPaths(skipped)
+                    }
                     if selection.preview.requiresAdmin {
                         Text(lang("此应用需要管理员授权，请在终端使用 ma remove。",
                                   "This app requires authorization. Use ma remove in Terminal."))
@@ -347,8 +402,45 @@ private struct ResidualList: View {
                             .foregroundStyle(colors.secondary).padding(.vertical, 10)
                     }
                 }
+                .animation(reduceMotion ? nil : DesktopMotion.slide, value: expanded)
+                .animation(reduceMotion ? nil : DesktopMotion.slide, value: showSkipped)
             }
         }
+    }
+
+    private func excludedPaths(_ paths: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                showSkipped.toggle()
+            } label: {
+                HStack {
+                    Image(systemName: "lock.shield").frame(width: 24).foregroundStyle(colors.orange)
+                    Text(lang("保留 \(paths.count) 项", "Keeping \(paths.count)"))
+                    Image(systemName: showSkipped ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(colors.secondary)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("app.skipped")
+            Text(lang("无法核验这些路径，已从卸载计划中排除。",
+                      "These paths could not be verified and will not be removed."))
+                .font(.callout).foregroundStyle(colors.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 32)
+            if showSkipped {
+                ForEach(paths, id: \.self) { path in
+                    Text(verbatim: path)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, 32)
+                }
+            }
+        }
+        .padding(.vertical, 12)
     }
 
     private func row(_ group: ResidualGroup, _ items: [Residual]) -> some View {

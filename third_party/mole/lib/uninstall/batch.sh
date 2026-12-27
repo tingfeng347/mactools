@@ -248,15 +248,23 @@ _uninstall_print_preview_paths() {
         [[ -z "$path" || ! -e "$path" ]] || paths+=("$path")
     done <<< "$files"
     [[ ${#paths[@]} -gt 0 ]] || return 0
-    if [[ ${#paths[@]} -le 3 ]]; then
+    # A private worker directory is an optimization for formatting sizes.
+    # Losing that optimization must not hide the reviewed paths.
+    local result_dir="" old_int old_term worker_rc=0
+    if [[ ${#paths[@]} -gt 3 ]]; then
+        result_dir=$(create_temp_dir) || {
+            worker_rc=$?
+            mole_rc_signal "$worker_rc" && return "$worker_rc"
+            result_dir=""
+        }
+    fi
+    if [[ -z "$result_dir" ]]; then
         for path in "${paths[@]}"; do
             text=$(format_uninstall_preview_path "$path") || return $?
             printf '%b%s\n' "$prefix" "$text"
         done
         return 0
     fi
-    local result_dir="" old_int old_term worker_rc=0
-    result_dir=$(create_temp_dir) || return 1
     old_int=$(trap -p INT)
     old_term=$(trap -p TERM)
     trap 'rc=130' INT

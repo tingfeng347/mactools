@@ -1377,7 +1377,7 @@ create_temp_file() {
 create_temp_dir() {
     local temp
     ensure_mole_temp_root
-    temp=$(mktemp -d "$MOLE_RESOLVED_TMPDIR/mole.XXXXXX") || return 1
+    temp=$(mktemp -d "$MOLE_RESOLVED_TMPDIR/mole.XXXXXX") || return $?
     register_temp_dir "$temp"
     echo "$temp"
 }

@@ -247,9 +247,12 @@ class AppUninstallPlan:
         # Leftover discovery traverses app bundles and user libraries. Its
         # budget is independent of the short Homebrew metadata query timeout.
         self.scan_timeout = scan_timeout * len(self.apps)
-        # Mole's three starting selections. None selects only app-owned IDs.
-        self.data_mode = {None: 'own', True: '1', False: '0'}[with_data]
+        # In the desktop picker every leftover starts as a candidate. Only
+        # choose_leftovers() may admit one into the execution ledger.
+        default = 'own' if interactive else 'manual'
+        self.data_mode = {None: default, True: '1', False: '0'}[with_data]
         self.reviewed = False
+        self.skipped = set()
         self.cask_names = set()
         self.cask_identities = set()
         self._owners = {}
@@ -303,6 +306,8 @@ class AppUninstallPlan:
 
     def preview(self, prepare_menu=True):
         self.reviewed = False
+        self._needs_choice = self.data_mode == 'manual'
+        self.skipped.clear()
         self._scanned.clear()
         self._selected.clear()
         (self.path / 'details.bin.optional').write_bytes(b'')
@@ -316,12 +321,14 @@ class AppUninstallPlan:
         (self.path / 'owners.bin').write_bytes(b''.join(
             os.fsencode(value) + b'\0' for path, owner in self._owners.items()
             for value in (path,) + owner))
-        self._run('preview', prepare_menu=prepare_menu)
+        self._run('preview', prepare_menu=prepare_menu or self._needs_choice)
 
         options = (self.path / 'details.bin.options').read_bytes().split(b'\0')
         if options.pop() or len(options) != 2 * len(self.apps):
             raise ValueError('Incomplete leftover options.')
         approved = self._approved_identities()
+        if self._needs_choice and approved.keys() != {os.fsencode(app.path) for app in self.apps}:
+            raise ValueError('Unexpected targets before leftover selection.')
         self._snapshots = {**self._approved_identities('details.bin.optional'), **approved}
         for i, app in enumerate(self.apps):
             for personal in (False, True):
@@ -329,6 +336,9 @@ class AppUninstallPlan:
                     if not raw:
                         continue
                     path = os.fsdecode(raw)
+                    if self._needs_choice and raw not in self._snapshots:
+                        self.skipped.add(path)
+                        continue
                     self._scanned.add(path)
                     if raw in approved:
                         self._selected.add(path)
@@ -354,6 +364,7 @@ class AppUninstallPlan:
                                   'A target changed during selection. Preview again.'))
         self._selected = paths
         self._finish_preview()
+        self._needs_choice = False
 
     def _approved_identities(self, filename='approved.bin'):
         data = (self.path / filename).read_bytes()
@@ -449,6 +460,8 @@ class AppUninstallPlan:
             raise ValueError('Preview the application uninstall plan before applying it.')
         # A plan is one-shot even if the process fails after doing partial work.
         try:
+            if self._needs_choice:
+                raise ValueError(text('请先确认残留选择。', 'Review the leftover selection first.'))
             if not self.interactive and self.requires_admin:
                 raise PermissionError(text('请在终端运行 ma remove 完成授权。',
                                            'Run ma remove in Terminal for authorization.'))

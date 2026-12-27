@@ -40,6 +40,7 @@ struct UninstallPreview: Decodable, Sendable {
     let leftovers: [Residual]
     let requiresAdmin: Bool
     let output: String
+    var skipped: [String]?
 }
 
 struct CleanCategory: Decodable, Identifiable, Sendable, Hashable {

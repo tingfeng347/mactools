@@ -66,10 +66,20 @@ ma_apps_record() {
     local path="$1" ledger="$2" fingerprint
     [[ ! -L "$path" ]] || return 1
     _mole_snapshot_path_identity "$path" || return 1
-    fingerprint=$(ma_apps_tree_fingerprint "$path") || return 1
+    fingerprint=$(ma_apps_tree_fingerprint "$path") || return $?
     printf '%s\0%s\0%s\0%s\0%s\0' "$path" "$_MOLE_PATH_SNAPSHOT_PARENT" \
-        "$_MOLE_PATH_SNAPSHOT_PARENT_ID" "$_MOLE_PATH_SNAPSHOT_TARGET_ID" "$fingerprint" >> "$ledger"
+        "$_MOLE_PATH_SNAPSHOT_PARENT_ID" "$_MOLE_PATH_SNAPSHOT_TARGET_ID" "$fingerprint" >> "$ledger" || return 2
 }
+
+# A failed candidate snapshot excludes that path from the desktop picker.
+# Interruptions and ledger write failures must still abort the whole preview.
+ma_apps_candidate() {
+    local rc=0
+    ma_apps_clean_value "$1" || return 0
+    ma_apps_record "$1" "$2" || rc=$?
+    [[ $rc -le 1 ]] || return "$rc"
+}
+
 ma_apps_approved() {
     local path="$1" i fingerprint
     [[ ! -L "$path" ]] || return 1
@@ -206,6 +216,19 @@ ma_apps_review() {
         for i in "${!_review_auto_files[@]}"; do
             printf '%s\0%s\0' "${_review_auto_files[i]}" "${_review_personal_files[i]}"
         done > "$details.options" || return 1
+        if [[ "$with_data" == manual ]]; then
+            # Save the original options above for the picker. Do not authorize
+            # any leftovers until choose rechecks the user's exact selection.
+            ma_apps_private_file "$details.optional" || return 2
+            for i in "${!_review_auto_files[@]}"; do
+                while IFS= read -r file; do
+                    [[ -n "$file" ]] || continue
+                    ma_apps_candidate "$file" "$details.optional" || return $?
+                done <<< "${_review_auto_files[i]}"
+                _review_auto_files[i]=""
+            done
+            _uninstall_apply_data_selection || return $?
+        fi
     fi
     i=0
     : > "$details"; : > "$ledger"; : > "$casks"
@@ -213,14 +236,20 @@ ma_apps_review() {
     local is_brew cask needs_sudo encoded_system encoded_diag encoded_review rest
     for detail in "${app_details[@]}"; do
         IFS='|' read -r name path bundle total encoded encoded_system _ needs_sudo is_brew cask encoded_diag encoded_review rest <<< "$detail"
-        ma_apps_record "$path" "$ledger" || return 1
+        if ! ma_apps_record "$path" "$ledger"; then
+            ma_apps_text '无法核验应用本体，请检查读取权限后重试。' 'Cannot verify the app. Check read access and retry.' >&2
+            return 1
+        fi
         printf '\n%s · %s\n' "$(mole_terminal_safe_text "$name")" "$(bytes_to_human "$((total * 1024))")"
         printf '  %s\n' "$(format_uninstall_preview_path "$path" "${_review_app_sizes[i]}")"
         files=$(decode_file_list "$encoded" "$name") || return $?
         while IFS= read -r file; do
             [[ -n "$file" ]] || continue
-            ma_apps_clean_value "$file" || return 1
-            ma_apps_record "$file" "$ledger" || return 1
+            if ! ma_apps_clean_value "$file" || ! ma_apps_record "$file" "$ledger"; then
+                ma_apps_text '无法核验已选残留，请重新预览。' 'Cannot verify a selected leftover. Preview again.' >&2
+                printf '  %s\n' "$(mole_terminal_safe_text "$file")" >&2
+                return 1
+            fi
         done <<< "$files"
         _uninstall_print_preview_paths "${_review_auto_files[i]}" '  ' || return $?
         review_system=$(decode_file_list "$encoded_review" "$name") || return $?
@@ -255,7 +284,9 @@ ma_apps_review() {
         # Unchecked paths need the same snapshot as preselected ones, but
         # must never enter the authorization ledger until explicitly chosen.
         if [[ "$1" == preview && "${prepare_menu:-0}" == 1 && "$with_data" != 0 ]]; then
-            if ! ma_apps_record "$file" "$details.optional"; then
+            if [[ "$with_data" == manual ]]; then
+                ma_apps_candidate "$file" "$details.optional" || return $?
+            elif ! ma_apps_record "$file" "$details.optional"; then
                 ma_apps_text '  无法核验，已禁止勾选：' '  Cannot verify, selection disabled:'
             fi
         fi
