@@ -15,6 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
+# The bridge starts with -I -B, but flags do not propagate to subprocesses.
+# A .pyc under Resources invalidates the signature of a writable app bundle.
+os.environ.update(PYTHONDONTWRITEBYTECODE='1', PYTHONNOUSERSITE='1')
+
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / 'bin'
 if HERE.parent.name == 'desktop':  # swift run from a source checkout

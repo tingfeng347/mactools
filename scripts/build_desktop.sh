@@ -42,7 +42,7 @@ if [[ "$mode" == release ]]; then
         mv "$stage/runtime.tar.gz" "$archive"
     fi
     echo "$digest  $archive" | shasum -a 256 -c -
-    tar -xzf "$archive" -C "$resources" --exclude '*/site-packages/*' --exclude '*/ensurepip/*' \
+    tar -xzf "$archive" -C "$resources" --exclude '*/__pycache__' --exclude '*/site-packages/*' --exclude '*/ensurepip/*' \
         --exclude '*/lib-dynload/_tkinter*' python/bin/python3.12 python/bin/python3 \
         python/lib/libpython3.12.dylib python/lib/python3.12
     runtime="$resources/python"
@@ -55,7 +55,7 @@ if [[ "$mode" == release ]]; then
 #!/bin/bash
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
-export PATH="$root/python/bin:$PATH"
+export PATH="$root/python/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 exec "$root/python/bin/python3" -E -s -B "$root/bin/mactools.py" "$@"
 LAUNCH
 fi

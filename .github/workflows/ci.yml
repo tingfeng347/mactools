@@ -16,6 +16,15 @@ jobs:
           "$app/Contents/Resources/bin/ma" --version
           "$app/Contents/Resources/python/bin/python3" -I -B -u "$app/Contents/Resources/Bridge/mactools_desktop.py" categories |
             python3 -c 'import json,sys; assert any(c["id"]=="xcode-derived" for c in json.load(sys.stdin)["data"])'
+          # The app fingerprint helper starts a second interpreter without
+          # inheriting the bridge's -B flag. That must not change the bundle.
+          "$app/Contents/Resources/python/bin/python3" -I -B - "$app" <<'PY'
+          import pathlib, subprocess, sys
+          sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "Contents/Resources/Bridge"))
+          import mactools_desktop, mactools_apps
+          subprocess.run([sys.executable, "-c", "import hashlib"], env=mactools_apps._environment(), check=True)
+          PY
+          codesign --verify --deep --strict "$app"
   test:
     strategy:
       fail-fast: false
