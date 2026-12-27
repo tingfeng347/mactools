@@ -336,6 +336,37 @@ ma_apps_main "$@"
         self.assertTrue(preferences.exists(), self.output)
         self.assertTrue((self.home / '.Trash').exists(), self.output)
 
+    def test_headless_preview_uses_reviewed_tree_size_and_authorization(self):
+        path = self.app()
+        contents = self.file('Applications/测试 App.app/Contents/test')
+        expected = contents.stat().st_size + (path / 'Contents/Info.plist').stat().st_size
+        plan = self.plan(path, interactive=False)
+        plan.preview(prepare_menu=True)
+        self.assertEqual(plan.reviewed_size(str(path)), expected)
+        self.assertFalse(plan.requires_admin)
+        plan.choose_leftovers([])
+        with patch.object(apps, 'run_engine', wraps=self.launch) as engine:
+            plan.apply(30, clean_leftovers=False)
+            self.assertFalse(engine.call_args.kwargs['interactive'])
+        self.assertFalse(path.exists())
+        with self.assertRaises(ValueError):
+            plan.reviewed_size(str(path))
+
+    def test_headless_uninstall_cannot_start_an_admin_request(self):
+        path = self.app()
+        plan = self.plan(path, interactive=False)
+        plan.preview()
+        record = plan.path / 'details.bin'
+        fields = record.read_bytes().split(b'|')
+        fields[7] = b'true'
+        record.write_bytes(b'|'.join(fields))
+        self.assertTrue(plan.requires_admin)
+        with patch.object(apps, 'run_engine') as engine, self.assertRaises(PermissionError):
+            plan.apply(30, clean_leftovers=False)
+        engine.assert_not_called()
+        self.assertTrue(path.is_dir())
+        self.assertFalse(plan.reviewed)
+
     def test_keep_data_removes_discovered_cache_but_keeps_preferences(self):
         path = self.app()
         cache = self.file('Library/Caches/net.mactools.fixture/payload')

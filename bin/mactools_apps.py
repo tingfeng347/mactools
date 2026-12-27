@@ -233,7 +233,8 @@ class Leftover:
 
 class AppUninstallPlan:
     """A private snapshot of exact app bundles and chosen Mole leftovers."""
-    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120):
+    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120, *, interactive=True):
+        self.interactive = interactive
         self.apps = list({app.id: app for app in apps}.values())
         if not self.apps:
             raise ValueError('No applications selected.')
@@ -285,7 +286,7 @@ class AppUninstallPlan:
             argv.append('0' if clean_leftovers else '1')
         budget = timeout if timeout is not None else self.scan_timeout
         try:
-            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply')
+            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply' and self.interactive)
         except subprocess.TimeoutExpired as error:
             self.reviewed = False
             if mode != 'preview':
@@ -372,6 +373,25 @@ class AppUninstallPlan:
         self.cask_names = {os.fsdecode(value) for value in (self.path / 'casks.bin').read_bytes().split(b'\0') if value}
         self.reviewed = True
 
+    @property
+    def requires_admin(self):
+        """Read the same per-app authorization decision the engine will use."""
+        if not self.reviewed:
+            raise ValueError('Application preview required.')
+        records = (self.path / 'details.bin').read_bytes().split(b'\0')
+        if records.pop() or len(records) != len(self.apps):
+            raise ValueError('Incomplete application uninstall preview.')
+        rows = [record.split(b'|') for record in records]
+        if any(len(row) < 11 or row[7] not in (b'true', b'false') for row in rows):
+            raise ValueError('Invalid application authorization record.')
+        return any(row[7] == b'true' for row in rows)
+
+    def reviewed_size(self, path):
+        """Number of regular file bytes captured in the reviewed tree."""
+        if not self.reviewed:
+            raise ValueError('Application preview required.')
+        return int(self._snapshots[os.fsencode(path)][-1].split(b':', 1)[0])
+
     def _prepare_apps_only_details(self):
         """Build a plan that removes only app bundles and keeps every leftover.
 
@@ -429,6 +449,9 @@ class AppUninstallPlan:
             raise ValueError('Preview the application uninstall plan before applying it.')
         # A plan is one-shot even if the process fails after doing partial work.
         try:
+            if not self.interactive and self.requires_admin:
+                raise PermissionError(text('请在终端运行 ma remove 完成授权。',
+                                           'Run ma remove in Terminal for authorization.'))
             if any(self._executable_identity(brew) != identity
                    for brew, identity in self._owner_executables.items()):
                 raise ValueError('Homebrew executable changed after preview; select again.')

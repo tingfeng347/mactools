@@ -8,7 +8,7 @@ import threading
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from mactools_runtime import text
+from mactools_runtime import signal_group as _signal_engine_group, stop_group, text
 
 BUNDLE_SHA256 = '89184c664e30e14f4a2de18b0a3fdfa83fa13ad3ff6403c96e16d4badec8732f'
 
@@ -86,19 +86,6 @@ def unpack_bundle(destination):
         archive.extractall(destination)
 
 
-def _signal_engine_group(process, signum):
-    try:
-        os.killpg(process.pid, signum)
-    except ProcessLookupError:
-        pass
-    except PermissionError:
-        # Darwin can report EPERM for an exited, unreaped group leader. Reap
-        # before deciding it is a real permissions problem. Still signal the
-        # group above: a live descendant may remain after its leader exits.
-        if process.poll() is None:
-            raise
-
-
 def run_engine(argv, env, timeout, interactive=False):
     # A timed-out shell may have scanners and owner commands running. Terminate
     # its whole session and reap it before returning control to ma.
@@ -150,13 +137,7 @@ def run_engine(argv, env, timeout, interactive=False):
             _signal_engine_group(process, signal.SIGCONT)
         return process.wait(timeout=timeout)
     except BaseException:
-        _signal_engine_group(process, signal.SIGTERM)
-        try:
-            process.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            pass
-        _signal_engine_group(process, signal.SIGKILL)
-        process.wait()
+        stop_group(process)
         raise
     finally:
         try:
@@ -174,6 +155,9 @@ def run_engine(argv, env, timeout, interactive=False):
 
 
 class MolePlan:
+    interactive_actions = frozenset(('system-cache', 'orphan-services', 'mobile-cache',
+                                     'old-app-versions', 'periodic-maintenance'))
+
     def __init__(self, name, timeout):
         if name not in mole_info():
             raise ValueError('Unknown Mole cleanup action')
@@ -203,9 +187,7 @@ class MolePlan:
                 env.pop(key, None)
         arguments = (self.argv + [mode, str(self.ledger)], env,
                      self.timeout if mode == 'preview' else 600)
-        if mode == 'apply' and self.name in ('system-cache', 'orphan-services',
-                                            'mobile-cache', 'old-app-versions',
-                                            'periodic-maintenance'):
+        if mode == 'apply' and self.name in self.interactive_actions:
             status = run_engine(*arguments, interactive=True)
         else:
             status = run_engine(*arguments)

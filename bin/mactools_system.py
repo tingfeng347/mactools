@@ -329,6 +329,11 @@ def execute_cleanup(args, matches, plans):
         return 0
     if not confirm(text('执行以上清理计划？', 'Apply the cleanup plan above?'), args.yes):
         return 0
+    return apply_cleanup(args, matches, plans)
+
+
+def apply_cleanup(args, matches, plans):
+    """Apply the original commands and plan objects only after confirmation."""
     for _, argv in matches:
         command(argv)
         result = run(argv, timeout=600, env=brew_env())

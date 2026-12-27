@@ -3,12 +3,14 @@
 import json
 import os
 import shlex
+import signal
 import socket
 import subprocess
 import tempfile
 import time
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from pathlib import Path
 
 
@@ -75,13 +77,52 @@ def fetch(url, timeout=10, limit=4 * 1024 * 1024, headers=None, partial=False):
         return bytes(data)
 
 
+def signal_group(process, signum):
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # Darwin can report EPERM for an exited, unreaped group leader. Reap
+        # before deciding it is a real permissions problem. Still signal the
+        # group above: a live descendant may remain after its leader exits.
+        if process.poll() is None:
+            raise
+
+
+def stop_group(process):
+    """Stop an owned process group, including children of an exited leader."""
+    signal_group(process, signal.SIGTERM)
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    signal_group(process, signal.SIGKILL)
+    process.wait()
+
+
+# Desktop scans are cancellable from a window with no controlling terminal.
+# Interactive CLI calls keep subprocess.run's normal signal and TTY handling.
+isolated_commands = ContextVar('isolated_commands', default=False)
+
+
 def run(argv, timeout=10, **kwargs):
-    return subprocess.run(
-        [str(x) for x in argv],
-        timeout=timeout,
-        check=kwargs.pop("check", False),
-        **kwargs,
-    )
+    args = [str(x) for x in argv]
+    if not isolated_commands.get():
+        return subprocess.run(args, timeout=timeout, **kwargs)
+    check = kwargs.pop('check', False)
+    if kwargs.pop('capture_output', False):
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(args, stdin=subprocess.DEVNULL, start_new_session=True, **kwargs) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            stop_group(process)
+            raise
+        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
 
 
 def command(argv):
