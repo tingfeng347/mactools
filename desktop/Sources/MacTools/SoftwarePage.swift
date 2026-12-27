@@ -130,7 +130,10 @@ struct SoftwarePage: View {
             .padding(.horizontal, 20).padding(.vertical, 15)
             .panelCard()
         }
-        .task(id: "\(action.id)-\(model.refresh)") { await load() }
+        .task(id: "\(action.id)-\(model.refresh)-\(model.updateRevision)") { await load() }
+        .onChange(of: model.updating) {
+            if model.updating { selection.clear() }
+        }
         .onChange(of: onlySelected) { requestFilter() }
         .onChange(of: selection.ids) {
             if onlySelected {
@@ -212,20 +215,25 @@ struct SoftwarePage: View {
             }
         }
         .id(filterID)
-        .disabled(filtering || pending != nil)
+        .disabled(filtering || pending != nil || model.updating)
     }
 
     private var footer: some View {
         let all = action == .update && !visible.isEmpty && visible.allSatisfy { selection.ids.contains($0.id) }
         return HStack(spacing: 14) {
-            if action == .update && !onlySelected {
+            if action == .update && !onlySelected && !model.updating {
                 Button(all ? lang("取消全选", "Deselect results") : lang("全选结果", "Select results")) {
                     selection.toggle(visible)
                 }
                 .disabled(visible.isEmpty || filtering || pending != nil)
                 .accessibilityIdentifier("software.all")
             }
-            Text(lang("已选 \(selection.ids.count) 项", "\(selection.ids.count) selected")).foregroundStyle(colors.secondary)
+            if model.updating, let job = model.lastUpdate {
+                Text(verbatim: job.updateNames).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(colors.secondary).help(job.updateNames)
+            } else {
+                Text(lang("已选 \(selection.ids.count) 项", "\(selection.ids.count) selected")).foregroundStyle(colors.secondary)
+            }
             if !selection.ids.isEmpty {
                 Button(onlySelected ? lang("返回列表", "Back to list") : lang("只看已选", "Show selected")) {
                     onlySelected.toggle()
@@ -237,12 +245,15 @@ struct SoftwarePage: View {
             Spacer()
             if action == .remove && selection.ids.isEmpty && pending == nil {
                 Button(lang("管理其他应用", "Manage other apps")) { model.navigate(to: .uninstall) }
-            } else if selection.ids.isEmpty && pending == nil && !checking && error == nil && !visible.isEmpty {
+            } else if !model.updating && selection.ids.isEmpty && pending == nil && !checking && error == nil && !visible.isEmpty {
                 Text(action == .install ? lang("搜索后勾选想安装的软件", "Search and select packages")
                      : lang("点击软件行即可勾选", "Click a row to select it"))
                     .font(.callout).foregroundStyle(colors.secondary).lineLimit(1)
             }
-            if pending != nil {
+            if model.updating {
+                Button(lang("查看进度", "View progress")) { model.showUpdateDetails = true }
+                    .accessibilityIdentifier("software.progress")
+            } else if pending != nil {
                 ProgressView().controlSize(.small)
                 Button(lang("取消", "Cancel"), action: cancel)
             } else {
@@ -321,7 +332,7 @@ struct SoftwarePage: View {
 
     private func prepare() {
         let items = selection.chosen
-        guard !items.isEmpty, pending == nil else { return }
+        guard !model.busy, !items.isEmpty, pending == nil else { return }
         let bridge = Bridge(language: lang.rawValue)
         pending = bridge
         Task {

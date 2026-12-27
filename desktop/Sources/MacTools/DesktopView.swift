@@ -8,6 +8,12 @@ final class DesktopModel {
     private(set) var refresh = 0
     var language: Language { preferences.language.resolved() }
     var applying = false
+    var lastUpdate: ReviewSession?
+    var updateNotice: UUID?
+    var showUpdateDetails = false
+    var updateRevision = 0
+    var updating: Bool { lastUpdate?.executing == true }
+    var busy: Bool { applying || updating }
     var terminalError: String?
     var updates: [SoftwareUpdate]?
     var lastCheck: ActionResult?
@@ -36,6 +42,10 @@ final class DesktopModel {
     }
 
     func terminal(_ arguments: [String]) {
+        guard !updating else {
+            terminalError = language("请等软件更新完成后再使用高级工具。", "Wait for the update to finish before using advanced tools.")
+            return
+        }
         do {
             try Bridge.openTerminal(arguments) { [weak self] message in
                 self?.terminalError = message
@@ -71,7 +81,7 @@ struct DesktopView: View {
             .ignoresSafeArea(.container, edges: .top)
             .modifier(ThemeTransition(progress: scheme == .dark ? 1 : 0))
             .animation(reduceMotion ? nil : DesktopMotion.appearance, value: scheme)
-            .preventWindowClose(model.applying)
+            .preventWindowClose(model.busy)
             .task(id: model.monitor.key(for: model)) {
                 await model.monitor.observe(for: model)
             }
@@ -115,6 +125,15 @@ struct DesktopView: View {
             .padding(.bottom, 20)
         }
         .font(.system(size: 15))
+        .overlay(alignment: .topTrailing) {
+            if let job = model.lastUpdate, job.id == model.updateNotice, !model.showUpdateDetails {
+                UpdateBanner(model: model, job: job)
+                    .padding(.top, 58).padding(.trailing, 20)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
+                    .id(job.id)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.updateNotice)
     }
 
     @ViewBuilder private var page: some View {
@@ -207,6 +226,9 @@ private struct WindowControls: View {
         let refreshable = model.page != .settings
         HStack(spacing: 10) {
             Spacer()
+            if let job = model.lastUpdate {
+                UpdateControl(model: model, job: job)
+            }
             HStack(spacing: modeGap) {
                 mode(.light, symbol: "sun.max", label: lang("浅色", "Light"))
                 mode(.dark, symbol: "moon", label: lang("深色", "Dark"))

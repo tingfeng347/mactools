@@ -35,7 +35,7 @@ private final class DesktopDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if model?.applying == true {
+        if model?.busy == true {
             NSSound.beep()
             return .terminateCancel
         }

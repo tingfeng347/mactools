@@ -131,3 +131,30 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     #expect(selection.chosen.isEmpty)
     #expect(SoftwareUpdate(name: "visual-studio-code", source: "cask", current: "-", target: "-").searchKey == "visualstudiocode")
 }
+
+@Test @MainActor func confirmedUpdateCanLeaveThePageWithoutAllowingAnotherWrite() async {
+    let model = DesktopModel(arguments: ["--page", "software", "--language", "zh"])
+    let plan = ReviewedPlan(output: "Example", size: nil, canApply: true)
+    let session = ReviewSession(.packages(.update, 1), plan: plan, owner: Bridge(language: "zh"))
+    session.confirm(in: model)
+    #expect(model.updating)
+    #expect(!model.applying)
+    #expect(model.busy)
+    model.navigate(to: .monitor)
+    #expect(model.page == .monitor)
+    session.close()
+    #expect(session.executing)
+    let second = ReviewSession(.clean(count: 1), plan: plan, owner: Bridge(language: "zh"))
+    second.confirm(in: model)
+    #expect(!second.executing)
+    // A bridge without a child returns an error. It must still release the
+    // busy state and publish exactly one failure notification.
+    for _ in 0..<100 where model.updating { await Task.yield() }
+    #expect(!model.busy)
+    #expect(model.updateNotice == session.id)
+    #expect(model.lastUpdate?.result?.success == false)
+    #expect(model.refresh == 0)
+    #expect(model.updateRevision == 1)
+    session.confirm(in: model)
+    #expect(!model.updating)
+}

@@ -10,6 +10,7 @@ final class ReviewSession: Identifiable {
         case packages(PackageAction, Int)
     }
 
+    let id = UUID()
     let kind: Kind
     let plan: ReviewedPlan
     private let owner: Bridge
@@ -29,16 +30,34 @@ final class ReviewSession: Identifiable {
             && !executing && !closed
     }
 
+    var isUpdate: Bool {
+        if case .packages(.update, _) = kind { return true }
+        return false
+    }
+
     func confirm(in model: DesktopModel) {
-        guard canConfirm, !model.applying else { return }
+        guard canConfirm, !model.busy else { return }
         executing = true
-        model.applying = true
+        if isUpdate {
+            model.updateNotice = nil
+            model.showUpdateDetails = false
+            model.lastUpdate = self
+        } else {
+            model.applying = true
+        }
         // Finish a confirmed operation independently of view refreshes.
         Task {
             defer {
                 executing = false
-                model.invalidateInventory()
-                model.applying = false
+                if isUpdate {
+                    model.updates = nil
+                    model.updateRevision &+= 1
+                    model.updateNotice = model.showUpdateDetails ? nil : id
+                    UpdateNotifications.postIfNeeded(self, language: model.language)
+                } else {
+                    model.invalidateInventory()
+                    model.applying = false
+                }
                 close()
             }
             do {
@@ -104,6 +123,7 @@ struct ReviewSheet: View {
 
     private var confirmTitle: String {
         switch session.kind {
+        case .packages(.update, _): lang("后台更新", "Update in background")
         case .packages(let action, _): lang("确认", "") + action.verb(lang)
         case .uninstall: lang("确认卸载", "Uninstall")
         case .clean: lang("确认清理", "Clean")
@@ -159,6 +179,9 @@ struct ReviewSheet: View {
             .frame(height: 276)
             .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
             .id(session.result != nil)
+            if session.isUpdate && session.result == nil {
+                UpdateNotificationPreference()
+            }
             HStack {
                 if session.executing {
                     ProgressView().controlSize(.small)
@@ -179,9 +202,12 @@ struct ReviewSheet: View {
                         Button(lang("在终端重新选择", "Reselect in Terminal"), action: reopenInTerminal)
                             .accessibilityIdentifier("review.terminal")
                     } else if session.result == nil {
-                        Button(confirmTitle, role: destructive ? .destructive : nil) { session.confirm(in: model) }
-                            .disabled(!session.canConfirm)
-                            .accessibilityIdentifier("review.apply")
+                        Button(confirmTitle, role: destructive ? .destructive : nil) {
+                            session.confirm(in: model)
+                            if session.isUpdate && session.executing { dismiss() }
+                        }
+                        .disabled(!session.canConfirm || model.busy)
+                        .accessibilityIdentifier("review.apply")
                     }
                 }
             }

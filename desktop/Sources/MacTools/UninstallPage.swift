@@ -282,7 +282,7 @@ private struct UninstallDetail: View {
                         Task { await prepare(selection, session) }
                     }
                     .buttonStyle(PrimaryStyle())
-                    .disabled(planning)
+                    .disabled(planning || model.updating)
                     .accessibilityIdentifier("app.review")
                 }
             } else {

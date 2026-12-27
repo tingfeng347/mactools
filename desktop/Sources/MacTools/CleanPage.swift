@@ -208,7 +208,7 @@ struct CleanPage: View {
                 Spacer()
                 Button(lang("查看清理计划", "Review cleanup")) { requestPlan(scan: false) }
                     .buttonStyle(PrimaryStyle())
-                    .disabled(selection.ids.isEmpty)
+                    .disabled(selection.ids.isEmpty || model.updating)
                     .accessibilityIdentifier("clean.review")
             }
             .padding(.horizontal, 7)
