@@ -19,7 +19,7 @@ open desktop/.build/MacTools.app
 
 The script builds for the current architecture, copies the matching CLI modules, Mole source archive and licenses, then checks the ad hoc signature. It only replaces the local build in `desktop/.build/MacTools.app`. Your installed CLI and Applications folder remain unchanged. The build is unnotarized. At runtime it looks for Python 3 in the standard Homebrew directories and `/usr/bin`.
 
-Settings provides system, light and dark appearances, plus system language, Simplified Chinese and English. Preferences are separate from CLI settings. Use ⌘, for Settings, ⌘F to focus search and ⌘R to refresh. Sampling defaults to 2 seconds and supports intervals from 0.5 to 60 seconds.
+In Settings, pick a preview for System, Light or Dark. Set the language to System, Simplified Chinese or English. Page and appearance changes respect Reduce Motion. Preferences are separate from CLI settings. Use ⌘, for Settings, ⌘F to focus search and ⌘R to refresh. Sampling defaults to 2 seconds. Choose a preset from the menu or adjust the interval in half-second steps from 0.5 to 60 seconds.
 
 ## Pages
 
@@ -31,7 +31,7 @@ Settings provides system, light and dark appearances, plus system language, Simp
 
 - **Overview** shows one minute of load and network history, memory and disk use. A dash indicates an unavailable measurement, including rates during warm-up. Shortcuts reflect the latest checks in the current session.
 - **Monitor** supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
-- **Uninstall** scans a selected app and groups its leftovers. Expand a group to review paths. Personal data starts unchecked. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
+- **Uninstall** scans a selected app and groups its leftovers. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
 - **Clean** scans only selected categories. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
 - **Software and Tools** lists available updates and runs diagnostics, including network checks. Install, upgrade, package removal, AI clients, mirrors and optimization open the bundled CLI in Terminal.
 
