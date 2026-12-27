@@ -86,3 +86,23 @@ private let sample = MonitorSnapshot(
     #expect(!row(own).canStop)
     #expect(!row(pid, ppid: own).canStop)
 }
+
+@Test @MainActor func pageAndAppearanceMotionDoesNotRestartLiveSubscription() {
+    let model = DesktopModel(arguments: ["--page", "dashboard", "--language", "zh", "--appearance", "dark"])
+    let monitor = model.monitor
+    let subscribed = monitor.key(for: model)
+    for page in [Page.monitor, .dashboard, .monitor] {
+        model.navigate(to: page)
+        model.preferences.appearance = model.preferences.appearance == .dark ? .light : .dark
+        #expect(monitor.key(for: model) == subscribed)
+    }
+
+    // Navigation changes the logical destination immediately. No deferred
+    // animation callback may reactivate the sampler after the user leaves.
+    for page in [Page.uninstall, .settings, .clean, .software, .tools] {
+        model.navigate(to: page)
+        #expect(model.page == page)
+        #expect(!monitor.key(for: model).live)
+    }
+    #expect(model.refresh == 0)
+}

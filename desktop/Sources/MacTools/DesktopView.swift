@@ -19,7 +19,7 @@ final class DesktopModel {
     }
 
     func navigate(to destination: Page) {
-        guard !applying else { return }
+        guard !applying, page != destination else { return }
         page = destination
     }
 
@@ -51,9 +51,21 @@ final class DesktopModel {
     var live: Bool { page == .dashboard || page == .monitor }
 }
 
+enum DesktopMotion {
+    static let slide = Animation.timingCurve(0.22, 0.74, 0.28, 1, duration: 0.22)
+    static let appearance = Animation.easeInOut(duration: 0.22)
+}
+
 struct DesktopView: View {
     @Bindable var model: DesktopModel
-    @Environment(\.palette) private var colors
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var renderedScheme: ColorScheme?
+
+    private var colors: Palette {
+        Palette(dark: (renderedScheme ?? scheme) == .dark, highContrast: contrast == .increased)
+    }
 
     init(model: DesktopModel) {
         self.model = model
@@ -64,6 +76,13 @@ struct DesktopView: View {
             .frame(minWidth: 920, minHeight: 620)
             .background(colors.background.ignoresSafeArea())
             .ignoresSafeArea(.container, edges: .top)
+            // AppKit can disable interpolation during its first appearance
+            // change. Give the content its own interruptible transaction.
+            .environment(\.colorScheme, renderedScheme ?? scheme)
+            .onChange(of: scheme, initial: true) {
+                let animate = !reduceMotion && renderedScheme != nil
+                withAnimation(animate ? DesktopMotion.appearance : nil) { renderedScheme = scheme }
+            }
             .preventWindowClose(model.applying)
             .task(id: model.monitor.key(for: model)) {
                 await model.monitor.observe(for: model)
@@ -91,8 +110,18 @@ struct DesktopView: View {
             HStack(spacing: 0) {
                 NavigationRail(model: model)
                     .disabled(model.applying)
+                // Swap live views immediately. Animating only the incoming
+                // content never keeps a previous page or its actions alive.
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? nil : model.page) {
+                        [reduceMotion] content, progress in
+                        let amount = reduceMotion ? 0 : progress
+                        content.opacity(1 - 0.28 * amount).offset(y: 6 * amount)
+                    } keyframes: { _ in
+                        MoveKeyframe(1.0)
+                        LinearKeyframe(0.0, duration: 0.20, timingCurve: .easeOut)
+                    }
                     .padding(.trailing, 20)
             }
             .padding(.bottom, 20)
@@ -119,12 +148,17 @@ private struct NavigationRail: View {
     let model: DesktopModel
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovering: Page?
 
     var body: some View {
         GeometryReader { proxy in
-            let height = min(74, (proxy.size.height - 42) / 7)
-            VStack(spacing: 6) {
+            let count = CGFloat(Page.allCases.count)
+            let spacing: CGFloat = 6
+            let height = min(74, max(0, proxy.size.height / count - spacing))
+            let position = CGFloat(Page.allCases.firstIndex(of: model.page) ?? 0)
+            let top = model.page == .settings ? proxy.size.height - height : position * (height + spacing)
+            VStack(spacing: spacing) {
                 ForEach(Array(Page.allCases.enumerated()), id: \.offset) { index, page in
                     if page == .settings { Spacer(minLength: 0) }
                     let selected = model.page == page
@@ -141,12 +175,9 @@ private struct NavigationRail: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: height)
                         .foregroundStyle(selected ? colors.text : colors.secondary)
-                        .background {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill(selected ? colors.selection : (hovering == page ? colors.hover : .clear))
-                                .shadow(color: selected && !colors.dark ? .black.opacity(0.05) : .clear,
-                                        radius: 3, y: 2)
-                        }
+                        .background(hovering == page && !selected ? colors.hover : .clear,
+                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .animation(reduceMotion ? nil : DesktopMotion.slide, value: selected)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -158,6 +189,17 @@ private struct NavigationRail: View {
                 }
             }
             .frame(height: proxy.size.height)
+            .background(alignment: .top) {
+                // One persistent shape can change direction without stacking
+                // outgoing highlights, including a jump to the pinned Settings.
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(colors.selection)
+                    .frame(height: height)
+                    .shadow(color: colors.dark ? .clear : .black.opacity(0.05), radius: 3, y: 2)
+                    .offset(y: top)
+                    .animation(reduceMotion ? nil : DesktopMotion.slide, value: model.page)
+                    .allowsHitTesting(false)
+            }
             .padding(.horizontal, 15)
         }
         .frame(width: 111)
@@ -170,19 +212,32 @@ private struct WindowControls: View {
     @Environment(\.palette) private var colors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private let modeWidth: CGFloat = 33
+    private let modeGap: CGFloat = 1
+
     var body: some View {
+        let refreshable = model.page != .settings
         HStack(spacing: 10) {
             Spacer()
-            HStack(spacing: 1) {
+            HStack(spacing: modeGap) {
                 mode(.light, symbol: "sun.max", label: lang("浅色", "Light"))
                 mode(.dark, symbol: "moon", label: lang("深色", "Dark"))
             }
+            .background(alignment: .leading) {
+                Capsule()
+                    .fill(colors.dark ? Color(white: 0.36) : colors.card)
+                    .frame(width: modeWidth)
+                    .offset(x: colors.dark ? modeWidth + modeGap : 0)
+                    .animation(reduceMotion ? nil : DesktopMotion.appearance, value: colors.dark)
+                    .allowsHitTesting(false)
+            }
             .padding(3)
             .background(colors.highlight, in: Capsule())
-            if model.page != .settings {
+            if refreshable {
                 IconButton(lang("刷新", "Refresh"), "arrow.clockwise") { model.reload() }
                     .keyboardShortcut("r", modifiers: .command)
                     .accessibilityIdentifier("toolbar.refresh")
+                    .transition(.opacity)
             }
             Menu {
                 Button(lang("外观跟随系统", "Use system appearance")) { model.preferences.appearance = .system }
@@ -203,6 +258,7 @@ private struct WindowControls: View {
             .accessibilityIdentifier("toolbar.more")
             .accessibilityLabel(lang("更多选项", "More options"))
         }
+        .animation(reduceMotion ? nil : DesktopMotion.slide, value: refreshable)
         .padding(.trailing, 20)
         .frame(height: 65)
     }
@@ -210,16 +266,12 @@ private struct WindowControls: View {
     private func mode(_ mode: Appearance, symbol: String, label: String) -> some View {
         let selected = (mode == .dark) == colors.dark
         return Button {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
-                model.preferences.appearance = mode
-            }
+            model.preferences.appearance = mode
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 16, weight: .medium))
-                .frame(width: 33, height: 28)
+                .frame(width: modeWidth, height: 28)
                 .foregroundStyle(selected ? colors.text : colors.secondary)
-                .background(selected ? (colors.dark ? Color(white: 0.36) : colors.card) : .clear,
-                            in: Capsule())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

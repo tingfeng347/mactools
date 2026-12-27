@@ -70,8 +70,29 @@ final class Preferences {
         didSet { defaults?.set(interval, forKey: "interval") }
     }
 
+    static let intervalRange = 0.5...60.0
+
+    enum IntervalStep: Double {
+        case decrease = -0.5
+        case increase = 0.5
+    }
+
+    func canStep(_ step: IntervalStep) -> Bool {
+        Self.intervalRange.contains(interval + step.rawValue)
+    }
+
+    func stepInterval(_ step: IntervalStep) {
+        // A held button can repeat before the next layout pass.
+        guard canStep(step) else { return }
+        interval += step.rawValue
+    }
+
+    var intervalChoices: [Double] {
+        Set([0.5, 1, 2, 3, 5, 10, 15, 30, 60, interval]).sorted()
+    }
+
     static func validInterval(_ value: Double) -> Double {
-        (0.5...60).contains(value) ? value : 2
+        intervalRange.contains(value) ? value : 2
     }
 
     init(defaults: UserDefaults, arguments: [String]) {
