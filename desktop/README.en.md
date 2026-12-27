@@ -42,6 +42,14 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 
 Review and confirm software actions in the window. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
 
+## Background updates
+
+Select updates in Software, review the list and click Update in background. The sheet closes and you can navigate or minimize the window. Keep MacTools running until the update finishes. Other installs, removals and cleanup actions must wait. Click the upper-right progress indicator to inspect the list.
+
+A banner in the top-right corner shows the outcome. Click the status icon to revisit the latest result after the banner disappears. Opt in on the confirmation sheet to receive macOS notifications while using another app. In-app notifications work without permission.
+
+![Background update completion banner](../docs/images/desktop/update-notice.png)
+
 ## Confirmation and permissions
 
 Both options reset when you leave the page. Extended scans and actual operations may trigger macOS permission prompts. Basic scans do not require granting Full Disk Access in advance.
