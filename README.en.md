@@ -32,6 +32,19 @@ ma ai install --all --dry-run
 mato                         # Monitor resources and manage processes
 ```
 
+## SwiftUI desktop app
+
+On macOS 14 or later, build MacTools from source to use Overview, Monitor, Uninstall, and Clean with the existing CLI engines. Settings provides English and Simplified Chinese, light and dark appearances, and a refresh interval that defaults to 2 seconds.
+
+```bash
+scripts/build_desktop.sh
+open desktop/.build/MacTools.app
+```
+
+Use Swift 6 and Python 3.9+. See the [desktop guide](desktop/README.en.md) for screenshots, permissions and tests. The Homebrew and shell installers continue to install only the CLI.
+
+## Terminal interface
+
 **Command overview**
 
 ![ma help including the mato live monitor](docs/images/commands-color-en.png)

@@ -32,6 +32,19 @@ ma ai install --all --dry-run
 mato                         # 实时监控与进程管理
 ```
 
+## SwiftUI 桌面版
+
+在 macOS 14 或更高版本上，可以从源码构建独立的 MacTools 窗口。仪表盘、监控、卸载和清理共用现有命令行引擎。设置里可以切换中英文、浅色与深色，以及默认 2 秒的刷新间隔。
+
+```bash
+scripts/build_desktop.sh
+open desktop/.build/MacTools.app
+```
+
+构建需要 Swift 6 和 Python 3.9+。详见[桌面版截图、权限和测试说明](desktop/README.md)。现有 Homebrew 和脚本安装方式仍只安装命令行工具。
+
+## 终端界面
+
 **命令总览**
 
 ![ma 帮助列表，包含实时监控命令 mato](docs/images/commands-color.png)

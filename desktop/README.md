@@ -1,0 +1,55 @@
+# MacTools 桌面版
+
+[English](README.en.md) · [命令行使用说明](../docs/USAGE.md)
+
+SwiftUI 桌面端提供仪表盘、实时监控、应用卸载和系统清理四个核心页面。下图来自原生窗口，使用隔离的演示数据。实际机型、软件、用量和网络速率取自本机。
+
+| 浅色 | 深色 |
+| --- | --- |
+| ![浅色仪表盘](../docs/images/desktop/dashboard-light.png) | ![深色仪表盘](../docs/images/desktop/dashboard-dark.png) |
+
+## 在本机运行
+
+需要 macOS 14 或更高版本、Swift 6 工具链和 Python 3.9+。使用软件更新和 Homebrew 清理时需要 Homebrew。部分终端选择器需要 fzf。请从仓库根目录运行以下命令。
+
+```bash
+scripts/build_desktop.sh
+open desktop/.build/MacTools.app
+```
+
+脚本以当前架构构建 Release 应用，复制同一版本的命令行模块、Mole 源码包和许可文件，并验证本地临时签名。它只更新 `desktop/.build/MacTools.app`，不会安装到应用程序目录，也不会替换已有的 `ma`。该应用未做公证。运行时会在 Homebrew 常用路径和 `/usr/bin` 中查找 Python 3。
+
+设置支持跟随系统、浅色、深色，以及跟随系统语言、简体中文和英文。桌面偏好与命令行配置分开。用 ⌘, 打开设置，⌘F 聚焦当前页搜索框，⌘R 刷新。监控默认每 2 秒采样一次，间隔可调至 0.5 至 60 秒。
+
+## 页面和操作
+
+| 监控 | 应用卸载 |
+| --- | --- |
+| ![监控与进程列表](../docs/images/desktop/monitor-light.png) | ![应用与残留选择](../docs/images/desktop/uninstall-light.png) |
+| 系统清理 | 设置 |
+| ![清理扫描](../docs/images/desktop/cleanup.png) | ![英文设置](../docs/images/desktop/settings-en.png) |
+
+- **仪表盘** 显示最近一分钟的负载和网速、内存与磁盘用量。初次采样缺少差值时显示短横线。底部快捷操作展示当前会话最近一次查询、扫描和诊断的结果。
+- **监控** 支持暂停、按进程名、PID 或用户搜索、列排序和查看详情。仅在打开详情时读取命令行。发送退出或强制退出信号前会核对 PID 和启动时间。强制退出可能丢失未保存的工作。
+- **卸载** 选择应用后扫描残留，可展开分类逐项核对路径。个人数据默认不勾选。确认前请保存工作，应用可能被强制退出。Homebrew 管理的应用交由对应 Homebrew 卸载，其他应用按原有引擎规则移至废纸篓。
+- **清理** 先勾选项目再扫描或查看清理计划。扫描数字表示当前内容大小，实际回收量取决于工具和文件状态。无法可靠估算的项目不报容量。执行前需再次查看计划并确认，部分操作不可撤销。
+- **软件和工具** 可在窗口内查看更新和运行环境诊断。诊断会检查 Homebrew 与远程连通性。安装、选择更新、包卸载、AI 工具、镜像和优化入口打开终端，继续使用原有交互流程。
+
+## 确认和权限
+
+每个预览都由独立 Python 进程持有。关闭预览、离开页面或退出应用会取消未确认的计划。卸载会复核应用身份、归属和残留清单，清理仅执行已经复核的命令或计划对象。确认执行期间禁止重复提交和关闭窗口。需要交互授权的项目可在终端重新选择和确认，桌面端不会接收管理员密码。
+
+卸载涉及退出选中的应用或调用访达时，macOS 可能会请求自动化权限。应用提供了[中英文用途说明](Resources/Info.plist)，用途字段见 [Apple 文档](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription)。拒绝授权或执行出错后，请先刷新并核对现状，再决定是否重试。
+
+## 开发与验证
+
+```bash
+scripts/test_desktop.sh
+python3 -m unittest discover -s tests -v
+scripts/build_desktop.sh debug
+desktop/.build/MacTools.app/Contents/MacOS/MacTools --page dashboard --language zh --appearance light
+```
+
+完整命令行测试还需要 fzf 和 fish。启动页可选 `dashboard`、`monitor`、`uninstall`、`clean`、`software`、`tools`、`settings`。传入语言或外观参数的预览不会覆盖个人偏好。仅 Debug 构建支持用 `MACTOOLS_TEST_BRIDGE` 指定绝对路径的测试替身，替身模式会禁用真实终端入口。只使用可信的本地脚本。
+
+[桥接入口](Bridge/mactools_desktop.py)通过独立文件描述符交换逐行 JSON。子命令的原始输出与请求管道隔离。[Swift 测试](Tests/MacToolsTests)和[桥接测试](../tests/test_desktop.py)覆盖选择、复核、取消、错误及只读采样。变更系统状态的验证遵循[仓库的隔离测试要求](../docs/SPEC.md)。
