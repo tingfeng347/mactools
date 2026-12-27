@@ -10,7 +10,7 @@ The SwiftUI app provides Overview, Monitor, Uninstall and Clean. These native wi
 
 ## Build locally
 
-The app runs on macOS 14 or later. Building it requires Swift 6. Homebrew powers update checks and Homebrew cleanup. Some terminal selectors use fzf. From the repository root, run these commands.
+The app runs on macOS 14 or later. Building it requires Swift 6. Software management and Homebrew cleanup require Homebrew. Some terminal selectors use fzf. From the repository root, run these commands.
 
 ```bash
 scripts/build_desktop.sh
@@ -33,7 +33,14 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 - **Monitor** supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
 - **Uninstall** checks the local app bundle by default. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
 - **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
-- **Software and Tools** lists available updates and runs diagnostics, including network checks. Install, upgrade, package removal, AI clients, mirrors and optimization open the bundled CLI in Terminal.
+- **Software** lets you select individual updates or all filtered results. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install, or use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
+- **Tools** checks Homebrew, caches and connectivity. AI clients, mirrors and optimization appear under Advanced tools and require explicit confirmation to open Terminal. The toolbar menu opens an in-app guide.
+
+| Select updates | Search the catalog |
+| --- | --- |
+| ![Select packages](../docs/images/desktop/software-updates.png) | ![Search packages](../docs/images/desktop/software-install.png) |
+
+Review and confirm software actions in the window. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
 
 ## Confirmation and permissions
 
