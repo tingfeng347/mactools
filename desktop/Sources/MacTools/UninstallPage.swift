@@ -195,6 +195,11 @@ private struct AppIcon: View {
     @Environment(\.palette) private var colors
     let app: InstalledApp
     @ViewState private var icon: NSImage?
+    private static let cache: NSCache<NSString, NSImage> = {
+        let result = NSCache<NSString, NSImage>()
+        result.countLimit = 128
+        return result
+    }()
 
     var body: some View {
         Group {
@@ -207,8 +212,18 @@ private struct AppIcon: View {
         }
         .accessibilityHidden(true)
         .task(id: app.id) {
-            icon = FileManager.default.isReadableFile(atPath: app.path)
-                ? NSWorkspace.shared.icon(forFile: app.path) : nil
+            let key = (app.id + "@" + app.version) as NSString
+            if let cached = Self.cache.object(forKey: key) {
+                icon = cached
+                return
+            }
+            // Avoid a burst of synchronous Launch Services lookups while
+            // navigating. Rows scrolled away before this point do no work.
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, FileManager.default.isReadableFile(atPath: app.path) else { return }
+            let image = NSWorkspace.shared.icon(forFile: app.path)
+            Self.cache.setObject(image, forKey: key)
+            icon = image
         }
     }
 }

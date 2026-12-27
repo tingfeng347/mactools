@@ -5,6 +5,7 @@ import SwiftUI
 struct Palette {
     let dark: Bool
     let highContrast: Bool
+    var strongInk = false
 
     private func gray(_ light: Double, _ dark: Double) -> Color {
         Color(white: self.dark ? dark : light)
@@ -13,7 +14,7 @@ struct Palette {
     var background: Color { gray(0.951, 0.079) }
     var card: Color { gray(1, 0.136) }
     var text: Color { gray(0.10, 0.98) }
-    var secondary: Color { highContrast ? gray(0.19, 0.91) : gray(0.35, 0.72) }
+    var secondary: Color { strongInk ? text : highContrast ? gray(0.19, 0.91) : gray(0.35, 0.72) }
     var divider: Color { highContrast ? gray(0.54, 0.61) : gray(0.89, 0.25) }
     var hover: Color { gray(0.915, 0.178) }
     var highlight: Color { gray(0.91, 0.225) }
@@ -27,7 +28,7 @@ struct Palette {
 
 extension EnvironmentValues {
     var palette: Palette {
-        Palette(dark: colorScheme == .dark, highContrast: colorSchemeContrast == .increased)
+        Palette(dark: colorScheme == .dark, highContrast: colorSchemeContrast == .increased, strongInk: strongInk)
     }
 }
 
@@ -38,13 +39,59 @@ private extension Color {
     }
 }
 
+private enum StrongInk: EnvironmentKey { static let defaultValue = false }
+
+private enum PanelShade: EnvironmentKey {
+    static let defaultValue: Double? = nil
+}
+
+private extension EnvironmentValues {
+    var strongInk: Bool {
+        get { self[StrongInk.self] }
+        set { self[StrongInk.self] = newValue }
+    }
+    var panelShade: Double? {
+        get { self[PanelShade.self] }
+        set { self[PanelShade.self] = newValue }
+    }
+}
+
+// Interpolate only the large neutral surfaces. Swap ink at their luminance
+// crossover instead of blending opposing foreground and background colors.
+struct ThemeTransition: ViewModifier, Animatable {
+    @Environment(\.colorSchemeContrast) private var contrast
+    nonisolated var progress: Double
+    nonisolated var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    nonisolated static func usesLightText(_ progress: Double) -> Bool { progress >= 0.56 }
+
+    func body(content: Content) -> some View {
+        let dark = Self.usesLightText(progress)
+        let palette = Palette(dark: dark, highContrast: contrast == .increased)
+        content
+            .foregroundStyle(palette.text)
+            .tint(palette.action)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.strongInk, (0.25...0.82).contains(progress))
+            .environment(\.panelShade, 1 - 0.864 * progress)
+            .background(Color(white: 0.951 - 0.872 * progress).ignoresSafeArea())
+            .transaction { transaction in
+                if progress > 0 && progress < 1 { transaction.animation = nil }
+            }
+    }
+}
+
 private struct Card: ViewModifier {
+    @Environment(\.panelShade) private var shade
     @Environment(\.palette) var colors
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         content
-            .background(colors.card, in: shape)
+            .background(shade.map { Color(white: $0) } ?? colors.card, in: shape)
             .overlay {
                 if colors.dark || colors.highContrast {
                     shape.strokeBorder(colors.divider.opacity(colors.highContrast ? 1 : 0.55))

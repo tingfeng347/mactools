@@ -53,19 +53,13 @@ final class DesktopModel {
 
 enum DesktopMotion {
     static let slide = Animation.timingCurve(0.22, 0.74, 0.28, 1, duration: 0.22)
-    static let appearance = Animation.easeInOut(duration: 0.22)
+    static let appearance = Animation.timingCurve(0.28, 0.10, 0.52, 1, duration: 0.24)
 }
 
 struct DesktopView: View {
     @Bindable var model: DesktopModel
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var renderedScheme: ColorScheme?
-
-    private var colors: Palette {
-        Palette(dark: (renderedScheme ?? scheme) == .dark, highContrast: contrast == .increased)
-    }
 
     init(model: DesktopModel) {
         self.model = model
@@ -74,15 +68,9 @@ struct DesktopView: View {
     var body: some View {
         layout
             .frame(minWidth: 920, minHeight: 620)
-            .background(colors.background.ignoresSafeArea())
             .ignoresSafeArea(.container, edges: .top)
-            // AppKit can disable interpolation during its first appearance
-            // change. Give the content its own interruptible transaction.
-            .environment(\.colorScheme, renderedScheme ?? scheme)
-            .onChange(of: scheme, initial: true) {
-                let animate = !reduceMotion && renderedScheme != nil
-                withAnimation(animate ? DesktopMotion.appearance : nil) { renderedScheme = scheme }
-            }
+            .modifier(ThemeTransition(progress: scheme == .dark ? 1 : 0))
+            .animation(reduceMotion ? nil : DesktopMotion.appearance, value: scheme)
             .preventWindowClose(model.applying)
             .task(id: model.monitor.key(for: model)) {
                 await model.monitor.observe(for: model)
@@ -105,7 +93,7 @@ struct DesktopView: View {
 
     private var layout: some View {
         VStack(spacing: 0) {
-            WindowControls(model: model)
+            WindowControls(model: model, darkTarget: scheme == .dark)
                 .disabled(model.applying)
             HStack(spacing: 0) {
                 NavigationRail(model: model)
@@ -117,18 +105,16 @@ struct DesktopView: View {
                     .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? nil : model.page) {
                         [reduceMotion] content, progress in
                         let amount = reduceMotion ? 0 : progress
-                        content.opacity(1 - 0.28 * amount).offset(y: 6 * amount)
+                        content.offset(y: 4 * amount)
                     } keyframes: { _ in
                         MoveKeyframe(1.0)
-                        LinearKeyframe(0.0, duration: 0.20, timingCurve: .easeOut)
+                        LinearKeyframe(0.0, duration: 0.16, timingCurve: .easeOut)
                     }
                     .padding(.trailing, 20)
             }
             .padding(.bottom, 20)
         }
         .font(.system(size: 15))
-        .foregroundStyle(colors.text)
-        .tint(colors.action)
     }
 
     @ViewBuilder private var page: some View {
@@ -212,6 +198,7 @@ private struct WindowControls: View {
     @Environment(\.palette) private var colors
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    let darkTarget: Bool
     private let modeWidth: CGFloat = 33
     private let modeGap: CGFloat = 1
 
@@ -227,8 +214,8 @@ private struct WindowControls: View {
                 Capsule()
                     .fill(colors.dark ? Color(white: 0.36) : colors.card)
                     .frame(width: modeWidth)
-                    .offset(x: colors.dark ? modeWidth + modeGap : 0)
-                    .animation(reduceMotion ? nil : DesktopMotion.appearance, value: colors.dark)
+                    .offset(x: darkTarget ? modeWidth + modeGap : 0)
+                    .animation(reduceMotion ? nil : DesktopMotion.appearance, value: darkTarget)
                     .allowsHitTesting(false)
             }
             .padding(3)

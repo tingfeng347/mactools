@@ -37,7 +37,7 @@ import Testing
 @Test @MainActor func monitorStreamsConsecutiveSamplesAndStops() async throws {
     let source = Bridge(language: "en")
     defer { source.cancel() }
-    var stream = source.stream(["monitor", "0.5"], as: MonitorSnapshot.self).makeAsyncIterator()
+    var stream = try await source.stream(["monitor", "0.5"], as: MonitorSnapshot.self).makeAsyncIterator()
     let first = try await stream.next()
     let second = try await stream.next()
     #expect(first != nil && first?.cpu == nil)

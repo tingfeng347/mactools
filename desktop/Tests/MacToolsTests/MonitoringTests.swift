@@ -106,3 +106,12 @@ private let sample = MonitorSnapshot(
     }
     #expect(model.refresh == 0)
 }
+
+@Test func themeReversalsKeepInkOnTheSameSideOfTheCrossover() {
+    let ramp = (0...100).map { Double($0) / 100 }
+    let forward = ramp.map(ThemeTransition.usesLightText)
+    #expect(forward == Array(ramp.reversed().map(ThemeTransition.usesLightText).reversed()))
+    #expect(forward.filter { $0 }.count == 45)
+    #expect(!forward[0] && forward[100])
+    #expect(zip(forward, forward.dropFirst()).filter { $0 != $1 }.count == 1)
+}

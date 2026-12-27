@@ -95,7 +95,7 @@ final class MonitorModel {
             if source === stream { stream = nil }
         }
         do {
-            for try await value in source.stream(["monitor", String(subscription.interval)],
+            for try await value in try await source.stream(["monitor", String(subscription.interval)],
                                                 as: MonitorSnapshot.self) {
                 guard !Task.isCancelled, source === stream else { return }
                 record(value, now: ProcessInfo.processInfo.systemUptime)

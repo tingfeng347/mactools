@@ -15,23 +15,39 @@ final class Bridge {
     private let language: String
     private var child: BridgeChild?
     private var pending = false
+    private var generation = 0
 
     init(language: String) {
         self.language = language == "en" ? "en" : "zh"
     }
 
     func cancel() {
+        generation &+= 1
         child?.cancel()
         child = nil
     }
 
     deinit { child?.cancel() }
 
-    func request<T: Decodable & Sendable>(_ args: [String], as type: T.Type) async throws -> T {
+    // Starting Python can block on executable lookup and process creation.
+    // The owner may leave the page while the launch is still in flight.
+    private func start(_ args: [String]) async throws -> BridgeChild {
         cancel()
         try Task.checkCancellation()
-        let session = try BridgeChild(args, language: language)
+        let ticket = generation
+        let session = try await Task.detached(priority: .userInitiated) { [language] in
+            try BridgeChild(args, language: language)
+        }.value
+        guard ticket == generation, !Task.isCancelled else {
+            session.cancel()
+            throw CancellationError()
+        }
         child = session
+        return session
+    }
+
+    func request<T: Decodable & Sendable>(_ args: [String], as type: T.Type) async throws -> T {
+        let session = try await start(args)
         return try await session.receive(as: type)
     }
 
@@ -50,15 +66,9 @@ final class Bridge {
         return try await session.receive(as: type, sending: data)
     }
 
-    func stream<T: Decodable & Sendable>(_ args: [String], as type: T.Type) -> AsyncThrowingStream<T, Error> {
-        cancel()
-        do {
-            let session = try BridgeChild(args, language: language)
-            child = session
-            return AsyncThrowingStream(unfolding: { try await session.receive(as: type) })
-        } catch {
-            return AsyncThrowingStream { $0.finish(throwing: error) }
-        }
+    func stream<T: Decodable & Sendable>(_ args: [String], as type: T.Type) async throws -> AsyncThrowingStream<T, Error> {
+        let session = try await start(args)
+        return AsyncThrowingStream(unfolding: { try await session.receive(as: type) })
     }
 
     // All Terminal actions are fixed commands. Never interpret a package name,
