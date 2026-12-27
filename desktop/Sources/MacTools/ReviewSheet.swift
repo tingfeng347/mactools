@@ -7,6 +7,7 @@ final class ReviewSession: Identifiable {
     enum Kind {
         case uninstall(name: String, personal: Bool)
         case clean(count: Int)
+        case packages(PackageAction, Int)
     }
 
     let kind: Kind
@@ -72,6 +73,8 @@ struct ReviewSheet: View {
             return result.success ? lang("操作完成", "Completed") : lang("操作未完成", "Operation failed")
         }
         switch session.kind {
+        case .packages(let action, let count):
+            return action.verb(lang) + lang(" \(count) 个软件包", " \(count) package\(count == 1 ? "" : "s")")
         case .uninstall(let name, _): return lang("卸载 ", "Uninstall ") + name
         case .clean(let count): return lang("清理计划 · \(count) 项", "Cleanup plan · \(count) selected")
         }
@@ -79,6 +82,10 @@ struct ReviewSheet: View {
 
     private var warning: String {
         switch session.kind {
+        case .packages(let action, _):
+            action == .remove
+                ? lang("请先保存工作。卸载后依赖这些软件的程序可能无法运行。", "Save your work. Other apps may rely on these packages.")
+                : lang("请确认软件名称及来源。Homebrew 可能同时安装或更新必要的依赖。", "Check the names and sources. Homebrew may also install or update required dependencies.")
         case .uninstall(_, true):
             lang("请先保存工作，运行中的应用可能被强制退出。包含个人数据，请确认备份并核对路径。",
                  "Save your work first. The app may be forced to quit. Personal data included. Check your backup and paths.")
@@ -90,8 +97,14 @@ struct ReviewSheet: View {
         }
     }
 
+    private var destructive: Bool {
+        if case .packages(let action, _) = session.kind { return action == .remove }
+        return true
+    }
+
     private var confirmTitle: String {
         switch session.kind {
+        case .packages(let action, _): lang("确认", "") + action.verb(lang)
         case .uninstall: lang("确认卸载", "Uninstall")
         case .clean: lang("确认清理", "Clean")
         }
@@ -100,6 +113,7 @@ struct ReviewSheet: View {
     private func reopenInTerminal() {
         let command: String
         switch session.kind {
+        case .packages: return
         case .uninstall: command = "remove"
         case .clean: command = "clean"
         }
@@ -122,10 +136,29 @@ struct ReviewSheet: View {
                     }
                 }
             }
-            OutputText(value: session.result?.output ?? session.plan.output)
-                .frame(height: 276)
-                .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
-                .id(session.result != nil)
+            Group {
+                if case .packages(let action, _) = session.kind,
+                   let rows = session.plan.packages, session.result?.success != false {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            if let note = session.plan.note, !note.isEmpty {
+                                Text(verbatim: note).foregroundStyle(colors.secondary)
+                                    .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
+                            }
+                            ForEach(rows) { row in
+                                PackageLabel(row: row, action: action).frame(minHeight: 56)
+                                Rule()
+                            }
+                        }
+                        .padding(.horizontal, 15)
+                    }
+                } else {
+                    OutputText(value: session.result?.output ?? session.plan.output)
+                }
+            }
+            .frame(height: 276)
+            .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
+            .id(session.result != nil)
             HStack {
                 if session.executing {
                     ProgressView().controlSize(.small)
@@ -146,7 +179,7 @@ struct ReviewSheet: View {
                         Button(lang("在终端重新选择", "Reselect in Terminal"), action: reopenInTerminal)
                             .accessibilityIdentifier("review.terminal")
                     } else if session.result == nil {
-                        Button(confirmTitle, role: .destructive) { session.confirm(in: model) }
+                        Button(confirmTitle, role: destructive ? .destructive : nil) { session.confirm(in: model) }
                             .disabled(!session.canConfirm)
                             .accessibilityIdentifier("review.apply")
                     }

@@ -54,6 +54,8 @@ struct ReviewedPlan: Decodable, Sendable {
     let size: Int64?
     let canApply: Bool
     var requiresTerminal: Bool?
+    var packages: [SoftwareUpdate]?
+    var note: String?
 }
 
 struct ActionResult: Decodable, Sendable {
@@ -61,8 +63,9 @@ struct ActionResult: Decodable, Sendable {
     let success: Bool
 }
 
-struct SoftwareUpdate: Decodable, Identifiable, Sendable, Hashable {
+struct SoftwareUpdate: Codable, Identifiable, Sendable, Hashable {
     let name, source, current, target: String
+    var appPath: String?
     var id: String { "\(source):\(name)" }
 }
 

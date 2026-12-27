@@ -116,3 +116,18 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     let review = ReviewSession(.clean(count: 1), plan: plan, owner: Bridge(language: "en"))
     #expect(!review.canConfirm)
 }
+
+@Test func packageSelectionSeparatesSourcesAndTogglesFilteredResults() {
+    let formula = SoftwareUpdate(name: "bat", source: "formula", current: "1", target: "2")
+    let app = SoftwareUpdate(name: "bat", source: "cask", current: "3", target: "4")
+    var selection = PackageSelection(rows: [formula, app])
+    selection.toggle([formula])
+    #expect(selection.chosen == [formula])
+    selection.toggle([app])
+    #expect(selection.chosen == [formula, app])
+    selection.toggle([formula])
+    #expect(selection.chosen == [app])
+    selection.clear()
+    #expect(selection.chosen.isEmpty)
+    #expect(SoftwareUpdate(name: "visual-studio-code", source: "cask", current: "-", target: "-").searchKey == "visualstudiocode")
+}
