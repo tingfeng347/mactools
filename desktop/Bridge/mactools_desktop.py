@@ -1,0 +1,167 @@
+"""Private, single-operation bridge from SwiftUI to the bundled ma modules.
+
+JSON is never multiplexed with terminal output. Only a child holding the
+original preview can apply it, and only after a separate confirmation message.
+"""
+import json
+import os
+import re
+import select
+import signal
+import sys
+import tempfile
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+
+HERE = Path(__file__).resolve().parent
+BIN = HERE.parent / 'bin'
+if HERE.parent.name == 'desktop':  # swift run from a source checkout
+    BIN = HERE.parent.parent / 'bin'
+sys.path[:0] = [str(HERE), str(BIN)]
+
+from mactools_runtime import brew_path, isolated_commands, text
+
+
+class Channel:
+    LIMIT = 1024 * 1024
+
+    def __init__(self):
+        # Child processes must not consume UI messages or forge JSON replies.
+        # Python opens these duplicate descriptors non-inheritable.
+        self.reader = os.fdopen(os.dup(0), 'rb')
+        self.writer = os.fdopen(os.dup(1), 'wb')
+        self.log = tempfile.TemporaryFile()
+        with open(os.devnull, 'rb') as empty:
+            os.dup2(empty.fileno(), 0)
+        for fd in (1, 2):
+            os.dup2(self.log.fileno(), fd)
+
+    def close(self):
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        self.reader.close()
+        self.writer.close()
+        self.log.close()
+
+    def watch_window(self):
+        # A hard quit may bypass the Swift cancellation handler. Only watch
+        # the output pipe: queued input may contain a valid confirmation.
+        watcher = select.poll()
+        watcher.register(self.writer, select.POLLHUP | select.POLLERR)
+
+        def disconnected(_signum, _frame):
+            if watcher.poll(0):
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                raise EOFError
+
+        signal.signal(signal.SIGALRM, disconnected)
+        signal.setitimer(signal.ITIMER_REAL, 0.25, 0.25)
+
+    def send(self, value, *, error=False):
+        packet = {'error' if error else 'data': value}
+        self.writer.write(json.dumps(packet, allow_nan=False, separators=(',', ':')).encode() + b'\n')
+        self.writer.flush()
+
+    def disconnected(self, timeout):
+        # Monitor mode accepts no commands. Readability signals EOF or misuse.
+        return bool(select.select([self.reader], [], [], timeout)[0])
+
+    def read(self, command):
+        raw = self.reader.readline(self.LIMIT + 1)
+        if not raw:
+            raise EOFError
+        if not raw.endswith(b'\n') or len(raw) > self.LIMIT:
+            raise ValueError('Invalid desktop request size')
+        data = json.loads(raw)
+        keys = {'command', 'paths'} if command == 'choose' else {'command'}
+        if not isinstance(data, dict) or set(data) != keys or data.get('command') != command:
+            raise ValueError(text('确认步骤无效，请重新预览。', 'Invalid confirmation. Preview again.'))
+        if command == 'apply':
+            # A confirmed operation must finish its own cleanup/verification.
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        return data
+
+    def output(self, *, review=False):
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.log.seek(0)
+        raw = self.log.read(self.LIMIT + 1)
+        self.log.seek(0)
+        self.log.truncate()
+        if len(raw) > self.LIMIT:
+            if review:
+                raise ValueError(text('预览过长，请缩小选择范围或在终端操作。',
+                                      'Preview too long. Select fewer items or use Terminal.'))
+            raw = raw[:self.LIMIT] + b'\n...'
+        output = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw.decode('utf-8', errors='replace'))
+        return re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', output).strip()
+
+    def result(self, status):
+        output = self.output()
+        if not output:
+            output = text('操作完成。', 'Completed.') if not status else text('操作失败。', 'Operation failed.')
+        self.send(dict(success=status == 0, output=output))
+
+
+def updates():
+    from mactools_packages import Queries, json_inventory
+    with closing(Queries(brew_path(), 20)) as queries:
+        rows = json_inventory(queries, 'update', ['formula', 'cask'])
+        return [dict(name=row.name, source=row.source, current=row.current, target=row.target)
+                for row in rows]
+
+
+def dispatch(channel, argv):
+    action, *args = argv
+    if action == 'monitor':
+        from monitor import monitor
+        monitor(channel, args)
+    elif action in ('detail', 'terminate'):
+        from monitor import process_action
+        channel.send(process_action(action, args))
+    elif action == 'apps' and not args:
+        from plans import applications
+        channel.send(applications())
+    elif action == 'uninstall' and len(args) == 1:
+        from plans import uninstall
+        uninstall(channel, args[0])
+    elif action == 'categories' and not args:
+        from plans import categories
+        channel.send(categories())
+    elif action in ('clean', 'estimate') and args:
+        from plans import cleanup
+        cleanup(channel, args, estimate=action == 'estimate')
+    elif action == 'updates' and not args:
+        channel.send(updates())
+    elif action == 'doctor' and not args:
+        from mactools_system import doctor
+        channel.result(doctor(SimpleNamespace(timeout=10, offline=False, formula=False, cask=False)))
+    else:
+        raise ValueError('Invalid desktop operation')
+
+
+def cancel(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    signal.signal(signal.SIGTERM, cancel)
+    isolated_commands.set(True)
+    with closing(Channel()) as channel:
+        try:
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'doctor'):
+                channel.watch_window()
+            dispatch(channel, sys.argv[1:])
+        except (EOFError, BrokenPipeError):
+            return 0
+        except Exception as exc:
+            detail = channel.output()
+            message = str(exc).strip() or type(exc).__name__
+            channel.send(message + ('\n\n' + detail if detail else ''), error=True)
+            return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
