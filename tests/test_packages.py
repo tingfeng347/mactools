@@ -1000,6 +1000,31 @@ for row in rows:
                 pass
             process.communicate(timeout=2)
 
+    def test_preview_cancel_during_spawn_waits_for_query_registration(self):
+        # A fast child can publish its PID before Popen has returned to the
+        # caller. Inject the actual preview signal at that exact boundary.
+        import signal
+        real_popen = subprocess.Popen
+        children = []
+        def launch(*args, **kwargs):
+            child = real_popen([sys.executable, '-c', 'import time; time.sleep(10)'], **kwargs)
+            children.append(child)
+            os.kill(os.getpid(), signal.SIGTERM)
+            return child
+
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+        try:
+            with patch.object(packages.subprocess, 'Popen', side_effect=launch):
+                with self.assertRaises(KeyboardInterrupt):
+                    packages.preview([str(self.brew), '2', 'formula', 'git'])
+            self.assertIsNotNone(children[0].poll(), 'unregistered child survived preview cancellation')
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                child.communicate()
+
     def test_terminated_preview_reaps_its_brew_query(self):
         import signal
         pid_path = self.root / 'preview-brew.pid'

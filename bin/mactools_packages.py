@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import json
 import math
@@ -308,6 +309,31 @@ class Row:
         return cls(parts[0], package_name(parts[1]), parts[2], parts[3])
 
 
+@contextmanager
+def _register_preview_child():
+    """Defer preview cancellation until Popen has returned a trackable child.
+
+    Blocking signals at the OS level would leak the mask into Homebrew.
+    Leave unrelated handlers and background query workers alone.
+    """
+    pending = False
+    saved = {}
+
+    def defer(signum, frame):
+        nonlocal pending
+        pending = True
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) is signal.default_int_handler:
+                    saved[sig] = signal.signal(sig, defer)
+        yield lambda: pending
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
 class Queries:
     """Own query processes so leaving fzf also stops outstanding brew requests."""
     def __init__(self, brew, timeout, detached=True):
@@ -320,7 +346,7 @@ class Queries:
         self.cancelled = False
 
     def capture(self, *args):
-        with self.lock:
+        with _register_preview_child() as interrupted, self.lock:
             if self.cancelled:
                 raise BrewError("Query cancelled")
             process = subprocess.Popen([self.brew, *args], stdout=subprocess.PIPE,
@@ -330,6 +356,8 @@ class Queries:
             self.processes.add(process)
         try:
             try:
+                if interrupted():
+                    raise KeyboardInterrupt
                 output, errors = process.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 self._cancel(process)
@@ -1437,10 +1465,8 @@ if __name__ == "__main__":
         if sys.argv[1:2] == ['--wait-snapshot']:
             status = wait_snapshot(sys.argv[2], float(sys.argv[3]))
         elif sys.argv[1:2] == ['--preview']:
-            def cancel_preview(signum, frame):
-                raise KeyboardInterrupt
-            signal.signal(signal.SIGTERM, cancel_preview)
-            signal.signal(signal.SIGHUP, cancel_preview)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            signal.signal(signal.SIGHUP, signal.default_int_handler)
             status = preview(sys.argv[2:])
         else:
             status = main(sys.argv[1:])
