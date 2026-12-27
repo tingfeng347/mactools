@@ -226,6 +226,81 @@ echo started >> "$HOME/started"
         process.wait(timeout=4)
         self.assertEqual((self.home / 'started').read_text(), 'started\n')
 
+    def package_fixture(self):
+        self.fake_brew(r'''
+case "$1" in
+    outdated)
+        version=$(cat "$HOME/new" 2>/dev/null || echo 2)
+        echo '{"formulae":[{"name":"bat","installed_versions":["1"],"current_version":"'"$version"'"},{"name":"curl","installed_versions":["1"],"current_version":"3"}],"casks":[{"name":"bat","installed_versions":["5"],"current_version":"6"}]}' ;;
+    info) echo '{"formulae":[{"name":"bat","installed":[{"version":"1"}]}],"casks":[{"token":"bat","full_token":"test/tap/bat","installed":"5","artifacts":[{"app":["Fixture.app"]}]}]}' ;;
+    formulae) printf 'bat\nnewtool\n' ;;
+    casks) echo 'test/tap/bat' ;;
+    install|upgrade|uninstall)
+        [[ "$HOMEBREW_NO_AUTO_UPDATE" = 1 && "$NONINTERACTIVE" = 1 ]]
+        echo "$*" >> "$HOME/actions"
+        [[ ! -e "$HOME/fail" ]] ;;
+    *) exit 3 ;;
+esac
+''')
+
+    def test_icons_only_use_apps_in_local_application_roots(self):
+        self.package_fixture()
+        fixture = self.home / 'Applications/Fixture.app'
+        fixture.mkdir(parents=True)
+        entries = self.run_bridge('updates')[0]['data']
+        self.assertEqual(entries[2]['appPath'], str(fixture))
+        fixture.rename(self.home / 'elsewhere.app')
+        fixture.symlink_to(self.home / 'elsewhere.app')
+        self.assertNotIn('appPath', self.run_bridge('updates')[0]['data'][2])
+
+    def test_package_preview_is_read_only_and_only_chosen_records_apply(self):
+        self.package_fixture()
+        rows = self.run_bridge('updates')[0]['data']
+        selected = {'command': 'packages', 'items': [rows[0], rows[2]]}
+        preview, = self.run_bridge('packages', 'update', commands=[selected])
+        self.assertIn('test/tap/bat', preview['data']['output'])
+        self.assertEqual(preview['data']['packages'], selected['items'])
+        self.assertNotIn('curl', preview['data']['output'])
+        self.assertFalse((self.home / 'actions').exists())
+        actions = [selected, {'command': 'apply'}, {'command': 'apply'}]
+        _, result = self.run_bridge('packages', 'update', commands=actions)
+        self.assertTrue(result['data']['success'])
+        self.assertEqual((self.home / 'actions').read_text().splitlines(),
+                         ['upgrade --formula bat', 'upgrade --cask test/tap/bat'])
+
+    def test_package_selection_rejects_unknown_empty_duplicates_and_stale_versions(self):
+        self.package_fixture()
+        item = self.run_bridge('updates')[0]['data'][0]
+        for items in ([], [item, item], [dict(item, name='--force')], [dict(item, source='cask')],
+                      [dict(item, target='10')], [dict(item, name='missing')]):
+            self.run_bridge('packages', 'update', commands=[{'command': 'packages', 'items': items},
+                            {'command':'apply'}], success=False)
+        process = self.start('packages','update')
+        process.stdin.write(json.dumps(dict(command='packages',items=[item])) + '\n')
+        process.stdin.flush()
+        self.assertTrue(json.loads(process.stdout.readline())['data']['canApply'])
+        (self.home/'new').write_text('7')
+        stdout, _ = process.communicate('{"command":"apply"}\n', timeout=10)
+        self.assertIn('error', json.loads(stdout))
+        self.assertFalse((self.home/'actions').exists())
+
+    def test_native_catalog_install_remove_and_command_failure(self):
+        self.package_fixture()
+        for action, expected in [('install', 'newtool'), ('remove', 'bat')]:
+            rows = self.run_bridge('packages-list', action)[0]['data']
+            self.assertEqual(rows[0]['name'], expected)
+            _, result = self.run_bridge('packages', action, commands=[
+                dict(command='packages', items=[rows[0]]), dict(command='apply')])
+            self.assertTrue(result['data']['success'])
+        self.assertEqual((self.home/'actions').read_text().splitlines(),
+                         ['install --formula newtool', 'uninstall --formula bat'])
+        (self.home/'fail').touch()
+        rows = self.run_bridge('updates')[0]['data']
+        _, result = self.run_bridge('packages', 'update', commands=[
+            dict(command='packages',items=[rows[0],rows[2]]), dict(command='apply')])
+        self.assertFalse(result['data']['success'])
+        self.assertEqual((self.home/'actions').read_text().splitlines()[-1], 'upgrade --formula bat')
+
     def test_offline_updates(self):
         self.fake_brew('''[[ "$1" == outdated && "$2" == --json=v2 ]]
 echo '{"formulae":[{"name":"item","installed_versions":["1.0"],"current_version":"2.0"}],"casks":[]}'

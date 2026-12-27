@@ -1,0 +1,108 @@
+"""Homebrew inventory and confirmed, session-bound desktop operations."""
+import os
+import time
+from contextlib import closing
+
+from mactools_packages import (Queries, Row, catalog, invalidate_selector_cache,
+                               json_inventory, plan, store_duplicate_casks)
+from mactools_runtime import brew_path, run, text
+
+SOURCES = ('formula', 'cask')
+
+
+def inventory(queries, action):
+    if action not in ('install', 'update', 'remove'):
+        raise ValueError('Invalid package action.')
+    entries = json_inventory(queries, 'remove' if action == 'install' else action, SOURCES,
+                             icons=action != 'install')
+    if action == 'install':
+        installed = {(r.source, r.name.split('/')[-1]) for r in entries}
+        entries = [Row(source, name) for source in SOURCES
+                   for name in catalog(queries, source, refresh=True, writable=False)
+                   if (source, name.split('/')[-1]) not in installed]
+    return sorted(entries, key=lambda row: (row.name.casefold(), row.source))
+
+
+def display(row):
+    data = dict(name=row.name, source=row.source, current=row.current, target=row.target)
+    if row.app_path:
+        data['appPath'] = row.app_path
+    return data
+
+
+def listing(action):
+    with closing(Queries(brew_path(), 45)) as queries:
+        return [display(row) for row in inventory(queries, action)]
+
+
+def identity(path):
+    info = os.stat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def resolve(queries, action, items):
+    if not isinstance(items, list) or not items:
+        raise ValueError(text('请先选择软件。', 'Select packages first.'))
+    rows = inventory(queries, action)
+    indexed = {(r.source, r.name): r for r in rows}
+    if len(indexed) != len(rows):
+        raise ValueError(text('软件来源不明确。', 'Ambiguous package identity.'))
+    selected = []
+    for item in items:
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str)
+                                                 for k in ('source', 'name', 'current', 'target')):
+            raise ValueError('Invalid package selection.')
+        row = indexed.pop((item['source'], item['name']), None)
+        if not row or (row.current, row.target) != (item['current'], item['target']):
+            raise ValueError(text('软件列表已变化，请刷新后重新选择。',
+                                  'The package list changed. Refresh and select again.'))
+        selected.append(row)
+    if action == 'install':
+        duplicates = store_duplicate_casks(queries, [r for r in selected if r.source == 'cask'],
+                                           20, local_only=True)
+        if duplicates:
+            raise ValueError(text('已存在 App Store 版本，请取消勾选 ', 'App Store copy already installed: ')
+                             + ', '.join(duplicates))
+    return selected
+
+
+def review(channel, action):
+    items = channel.read('packages')['items']
+    brew = brew_path()
+    original = identity(brew)
+    with closing(Queries(brew, 45)) as queries:
+        selected = resolve(queries, action, items)
+        commands = plan(brew, action, selected)
+        lines = []
+        for row in selected:
+            version = '' if action == 'install' else '   ' + row.current
+            if action == 'update':
+                version += ' → ' + row.target
+            kind = text('应用', 'App') if row.source == 'cask' else text('命令行工具', 'CLI tool')
+            lines.append(f'{row.name}   ·   {kind}{version}')
+        notes = channel.output(review=True)
+        if notes:
+            lines.append(notes)
+        channel.send(dict(output='\n'.join(lines), size=None, canApply=True,
+                          packages=[display(row) for row in selected], note=notes))
+        channel.read('apply')
+        if brew_path() != brew or identity(brew) != original:
+            raise ValueError(text('Homebrew 已变化，请重新检查。', 'Homebrew changed. Check again.'))
+        resolve(queries, action, items)
+        deadline = time.monotonic() + 540
+        try:
+            for argv in commands:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(text('操作超时，请刷新软件列表。', 'Timed out. Refresh the list.'))
+                status = run(argv, env=dict(queries.env, NONINTERACTIVE='1',
+                                           HOMEBREW_NO_INSTALL_CLEANUP='1'), timeout=remaining).returncode
+                if status:
+                    detail = channel.output()
+                    message = text('未能完成全部操作，请刷新列表查看实际结果。', 'Some operations failed. Refresh the list to check the result.')
+                    channel.send(dict(success=False, output=message + ('\n\n' + detail if detail else '')))
+                    return
+        finally:
+            invalidate_selector_cache()
+        channel.output()
+        channel.send(dict(success=True, output=text('操作完成', 'Completed') + '\n\n' + '\n'.join(lines)))

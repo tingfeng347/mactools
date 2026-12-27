@@ -123,6 +123,29 @@ def cask_app_paths(item):
     return targets
 
 
+def cask_icon_path(item):
+    """Local display hint only. A relative artifact never establishes ownership."""
+    roots = (Path('/Applications'), Path.home() / 'Applications')
+    artifacts = item.get('artifacts')
+    if not isinstance(artifacts, list):
+        return ''
+    for artifact in artifacts:
+        if not isinstance(artifact, dict) or not isinstance(artifact.get('app'), list):
+            continue
+        for value in [artifact.get('target'), *reversed(artifact['app'])]:
+            if isinstance(value, dict):
+                value = value.get('target')
+            if not isinstance(value, str) or not value.endswith('.app') or '\x00' in value:
+                continue
+            path = Path(value)
+            candidates = [root / value for root in roots] if path.name == value else [path]
+            for candidate in candidates:
+                if (candidate.parent in roots and not candidate.parent.is_symlink()
+                        and not candidate.is_symlink() and candidate.is_dir()):
+                    return str(candidate)
+    return ''
+
+
 def app_alias_path():
     return cache_dir() / 'app-casks.json'
 
@@ -136,7 +159,7 @@ def app_name_key(value):
     return key
 
 
-def store_duplicate_casks(queries, casks, timeout):
+def store_duplicate_casks(queries, casks, timeout, *, local_only=False):
     """Map selected cask names to the App Store app that already provides them.
 
     A store build and a Homebrew cask can carry different bundle identifiers
@@ -148,7 +171,8 @@ def store_duplicate_casks(queries, casks, timeout):
         return {}
     try:
         store = {}
-        for app in installed_apps(timeout):
+        apps = installed_apps(timeout, local_only=True) if local_only else installed_apps(timeout)
+        for app in apps:
             if app.store:
                 store.setdefault(app_name_key(app.name), app.name)
     except (OSError, ValueError):
@@ -459,7 +483,7 @@ def cached_catalog(path, brew):
         return None
 
 
-def json_inventory(queries, action, sources, app_owners=None):
+def json_inventory(queries, action, sources, app_owners=None, *, icons=False):
     arguments = ['outdated', '--json=v2'] if action == 'update' else ['info', '--json=v2', '--installed']
     if len(sources) == 1:
         arguments.append('--' + sources[0])
@@ -504,7 +528,8 @@ def json_inventory(queries, action, sources, app_owners=None):
                 identity = cask_identity(queries.brew, name)
                 for path in cask_app_paths(item):
                     app_owners.setdefault(path, set()).add(identity)
-            result.append(Row(source, name, current, target))
+            icon = cask_icon_path(details) if icons and source == 'cask' else ''
+            result.append(Row(source, name, current, target, app_path=icon))
     return result
 
 

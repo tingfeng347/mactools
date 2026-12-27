@@ -79,6 +79,8 @@ class Channel:
             raise ValueError('Invalid desktop request size')
         data = json.loads(raw)
         keys = {'command', 'paths'} if command == 'choose' else {'command'}
+        if command == 'packages':
+            keys = {'command', 'items'}
         if not isinstance(data, dict) or set(data) != keys or data.get('command') != command:
             raise ValueError(text('确认步骤无效，请重新预览。', 'Invalid confirmation. Preview again.'))
         if command == 'apply':
@@ -108,14 +110,6 @@ class Channel:
         self.send(dict(success=status == 0, output=output))
 
 
-def updates():
-    from mactools_packages import Queries, json_inventory
-    with closing(Queries(brew_path(), 20)) as queries:
-        rows = json_inventory(queries, 'update', ['formula', 'cask'])
-        return [dict(name=row.name, source=row.source, current=row.current, target=row.target)
-                for row in rows]
-
-
 def dispatch(channel, argv):
     action, *args = argv
     extended = action in ('apps', 'uninstall', 'estimate', 'clean') and args[:1] == ['--extended']
@@ -140,7 +134,14 @@ def dispatch(channel, argv):
         from plans import cleanup
         cleanup(channel, args, estimate=action == 'estimate', extended=extended)
     elif action == 'updates' and not args:
-        channel.send(updates())
+        from software import listing
+        channel.send(listing('update'))
+    elif action == 'packages-list' and len(args) == 1:
+        from software import listing
+        channel.send(listing(args[0]))
+    elif action == 'packages' and len(args) == 1:
+        from software import review
+        review(channel, args[0])
     elif action == 'doctor' and not args:
         from mactools_system import doctor
         channel.result(doctor(SimpleNamespace(timeout=10, offline=False, formula=False, cask=False)))
@@ -157,7 +158,7 @@ def main():
     isolated_commands.set(True)
     with closing(Channel()) as channel:
         try:
-            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'doctor'):
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'doctor'):
                 channel.watch_window()
             dispatch(channel, sys.argv[1:])
         except (EOFError, BrokenPipeError):
