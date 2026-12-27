@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from mactools_runtime import signal_group as _signal_engine_group, stop_group, text
 
-BUNDLE_SHA256 = 'e3c35804fa1a3f74ec75cefe7f3a7e14908e37ce283e80001d762da88bda67bf'
+BUNDLE_SHA256 = '48ccb408230cd9dbcbfccef2a9e2d1c1534b58878bdd4b86664ef3f67a14da20'
 
 
 def mole_info():
@@ -158,7 +158,8 @@ class MolePlan:
     interactive_actions = frozenset(('system-cache', 'orphan-services', 'mobile-cache',
                                      'old-app-versions', 'periodic-maintenance'))
 
-    def __init__(self, name, timeout):
+    def __init__(self, name, timeout, *, basic_scan=False):
+        self.basic_scan = basic_scan
         if name not in mole_info():
             raise ValueError('Unknown Mole cleanup action')
         self.name, self.timeout = name, timeout
@@ -181,6 +182,7 @@ class MolePlan:
                    COREPACK_ENABLE_NETWORK='0', COREPACK_ENABLE_AUTO_PIN='0',
                    GOTOOLCHAIN='local', UV_OFFLINE='1', UV_PYTHON_DOWNLOADS='never',
                    PIP_DISABLE_PIP_VERSION_CHECK='1', HOMEBREW_NO_AUTO_UPDATE='1')
+        env["MOLE_BASIC_SCAN"] = "1" if self.basic_scan else "0"
         # Parent shell hooks and function imports must not alter the engine.
         for key in list(env):
             if key in ('BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'MOLE_TEST_MODE') or key.startswith('BASH_FUNC_'):

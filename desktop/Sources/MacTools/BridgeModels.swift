@@ -46,6 +46,7 @@ struct UninstallPreview: Decodable, Sendable {
 struct CleanCategory: Decodable, Identifiable, Sendable, Hashable {
     let id, name, group, detail: String
     let size: Int64?
+    var extended: Bool?
 }
 
 struct ReviewedPlan: Decodable, Sendable {

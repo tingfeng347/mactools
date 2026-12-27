@@ -77,6 +77,7 @@ struct UninstallPage: View {
     @ViewState private var sort: AppSort = .name
     @ViewState private var selected: InstalledApp?
     @ViewState private var appLoading = false
+    @ViewState private var extended = false
 
     private var filtered: [InstalledApp] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -90,6 +91,10 @@ struct UninstallPage: View {
     var body: some View {
         VStack(spacing: 18) {
             Heading(lang("应用卸载", "Uninstall apps")) {
+                ScanScopeToggle(extended: $extended, title: lang("扫描残留", "Scan leftovers"),
+                                detail: lang("默认只检查本机应用本体。开启后会查找其他安装副本和残留，macOS 可能请求访问外接卷或其他应用的数据。",
+                                             "By default only the local app bundle is checked. Looking for other copies and leftovers may prompt for access to external volumes or app data."))
+                    .disabled(appLoading)
                 SearchField(lang("搜索应用", "Search applications"), query: $query, id: "app.search")
                     .frame(maxWidth: 330)
                     .disabled(appLoading)
@@ -106,7 +111,7 @@ struct UninstallPage: View {
                             .disabled(appLoading)
                         Group {
                             if let selected {
-                                UninstallDetail(app: selected, planning: $appLoading) { self.selected = nil }
+                                UninstallDetail(app: selected, extended: extended, planning: $appLoading) { self.selected = nil }
                                     .id(selected.id)
                             } else {
                                 Placeholder(title: apps.isEmpty ? lang("暂无可卸载的应用", "No removable apps") :
@@ -122,14 +127,14 @@ struct UninstallPage: View {
                 Placeholder(title: lang("正在查找应用", "Finding applications")).panelCard()
             }
         }
-        .task(id: model.refresh) {
+        .task(id: [model.refresh, extended ? 1 : 0]) {
             error = nil
             applications = nil
             appLoading = false
             let bridge = Bridge(language: lang.rawValue)
             defer { bridge.cancel() }
             do {
-                let apps = try await bridge.request(["apps"], as: [InstalledApp].self)
+                let apps = try await bridge.request(extended ? ["apps", "--extended"] : ["apps"], as: [InstalledApp].self)
                 guard !Task.isCancelled else { return }
                 applications = apps
                 selected = apps.first { $0.id == selected?.id }
@@ -233,6 +238,7 @@ private struct UninstallDetail: View {
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
     let app: InstalledApp
+    let extended: Bool
     @Binding var planning: Bool
     let clearSelection: () -> Void
     @ViewState private var session: Bridge?
@@ -259,6 +265,10 @@ private struct UninstallDetail: View {
             if let error {
                 PreviewFailure(message: error) { attempt += 1 }
             } else if let selection, let session {
+                if !extended {
+                    Text(lang("仅卸载应用本体，保留所有残留。", "Only the app will be removed. All leftovers will be kept."))
+                        .font(.callout).foregroundStyle(colors.secondary)
+                }
                 ResidualList(selection: Binding(get: { self.selection ?? selection }, set: { self.selection = $0 }))
                     .disabled(planning)
                 Rule()
@@ -276,7 +286,7 @@ private struct UninstallDetail: View {
                     .accessibilityIdentifier("app.review")
                 }
             } else {
-                Placeholder(title: lang("正在检查残留文件", "Checking leftovers"))
+                Placeholder(title: extended ? lang("正在检查残留文件", "Checking leftovers") : lang("正在核验应用", "Checking application"))
             }
         }
         .padding(20)
@@ -287,7 +297,8 @@ private struct UninstallDetail: View {
             let bridge = Bridge(language: lang.rawValue)
             session = bridge
             do {
-                let data = try await bridge.request(["uninstall", app.id], as: UninstallPreview.self)
+                let command = extended ? ["uninstall", "--extended", app.id] : ["uninstall", app.id]
+                let data = try await bridge.request(command, as: UninstallPreview.self)
                 guard !Task.isCancelled, session === bridge else { return }
                 guard data.app.matchesIdentity(of: app) else {
                     throw BridgeError(message: lang("应用已变化，请刷新列表。", "The application changed. Refresh the list."))

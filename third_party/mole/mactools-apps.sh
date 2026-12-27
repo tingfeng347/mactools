@@ -381,6 +381,12 @@ ma_apps_apply() {
 ma_apps_main() {
     local mode="${1:?mode required}"; shift
     export MOLE_CURRENT_COMMAND=uninstall MOLE_DRY_RUN=1 MOLE_DELETE_MODE=trash
+    if [[ "${MOLE_BUNDLE_ONLY:-0}" == 1 ]]; then
+        # We intentionally did not inspect external volumes or sandboxed apps.
+        # Report unknown, never absence: Mole then guards shared data, helpers,
+        # process and login-item teardown in both preview and apply.
+        uninstall_live_bundle_has_other_install() { return 2; }
+    fi
     case "$mode" in
         list) ma_apps_list "$@" ;;
         preview) ma_apps_preview "$@" ;;

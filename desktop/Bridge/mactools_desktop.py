@@ -114,6 +114,9 @@ def updates():
 
 def dispatch(channel, argv):
     action, *args = argv
+    extended = action in ('apps', 'uninstall', 'estimate', 'clean') and args[:1] == ['--extended']
+    if extended:
+        args.pop(0)
     if action == 'monitor':
         from monitor import monitor
         monitor(channel, args)
@@ -122,16 +125,16 @@ def dispatch(channel, argv):
         channel.send(process_action(action, args))
     elif action == 'apps' and not args:
         from plans import applications
-        channel.send(applications())
+        channel.send(applications(extended=extended))
     elif action == 'uninstall' and len(args) == 1:
         from plans import uninstall
-        uninstall(channel, args[0])
+        uninstall(channel, args[0], extended=extended)
     elif action == 'categories' and not args:
         from plans import categories
         channel.send(categories())
     elif action in ('clean', 'estimate') and args:
         from plans import cleanup
-        cleanup(channel, args, estimate=action == 'estimate')
+        cleanup(channel, args, estimate=action == 'estimate', extended=extended)
     elif action == 'updates' and not args:
         channel.send(updates())
     elif action == 'doctor' and not args:

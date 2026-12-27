@@ -28,8 +28,8 @@ def _application(app, size):
                 bundleID=app.bundle_id, store=app.store, size=size)
 
 
-def applications():
-    apps = [app for app in installed_apps() if not _own_app(app)]
+def applications(*, extended=False):
+    apps = [app for app in installed_apps(local_only=not extended) if not _own_app(app)]
     # One Spotlight query avoids traversing every application's bundle. A miss
     # simply leaves size blank. The review always uses the exact scan instead.
     sizes = {}
@@ -58,11 +58,11 @@ def _kind(item):
     return 'other'
 
 
-def uninstall(channel, app_id):
-    app, = resolve_apps([app_id])
+def uninstall(channel, app_id, *, extended=False):
+    app, = resolve_apps([app_id], local_only=not extended)
     if _own_app(app):
         raise ValueError(text('无法卸载正在运行的 MacTools。', 'Cannot uninstall the running MacTools app.'))
-    with closing(AppUninstallPlan([app], interactive=False)) as plan:
+    with closing(AppUninstallPlan([app], interactive=False, bundle_only=not extended)) as plan:
         plan.preview(prepare_menu=True)
         size = plan.reviewed_size(app.path)
         source = 'Homebrew' if plan.cask_identities else 'App Store' if app.store else 'Local'
@@ -118,11 +118,18 @@ def _group(name, kind):
     return 'other'
 
 
+# Opt in to broad discovery before starting even a dry run. A read of
+# another app's container or of external storage can itself prompt macOS.
+BASIC_CLEAN = frozenset(('formula-cache', 'cask-cache', 'autoremove', 'brew-cache',
+                         'user-cache', 'rust-cache', 'jvm-cache', 'ruby-cache'))
+
+
 def categories():
     result = []
+    basic = BASIC_CLEAN.union(cache_info())
     for name in cleanup_choices(_options()):
         group, title, scope, detail = cleanup_info(name)
-        result.append(dict(id=name, group=_group(name, group), name=title,
+        result.append(dict(id=name, extended=name not in basic, group=_group(name, group), name=title,
                            detail=f'{scope} · {detail}', size=None))
     return result
 
@@ -183,10 +190,12 @@ def _brew_preview(channel, args, matches):
     return channel.output(review=True)
 
 
-def cleanup(channel, ids, *, estimate=False):
+def cleanup(channel, ids, *, estimate=False, extended=False):
     catalog = {item['id']: item for item in categories()}
     if not ids or len(set(ids)) != len(ids) or not set(ids).issubset(catalog):
         raise ValueError(text('请选择有效的清理项目。', 'Select valid cleanup categories.'))
+    if not extended and any(catalog[name]['extended'] for name in ids):
+        raise ValueError(text('请先开启扩展扫描。', 'Enable extended scanning first.'))
     args = _options()
     with ExitStack() as stack:
         plans, brew = [], []
@@ -196,7 +205,7 @@ def cleanup(channel, ids, *, estimate=False):
                 if plan:
                     plans.append(plan)
             elif name in mole_info():
-                plans.append(stack.enter_context(closing(MolePlan(name, args.timeout))))
+                plans.append(stack.enter_context(closing(MolePlan(name, args.timeout, basic_scan=not extended))))
             else:
                 brew.append(name)
         # Keep application-owned cache discovery messages with the preview.

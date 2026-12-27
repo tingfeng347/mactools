@@ -62,3 +62,10 @@ revision above.
 Rebuild the reproducible bundled source with `python3 scripts/build_mole_bundle.py`.
 The bundle's checksum is embedded in `bin/mactools_mole.py` and checked by both
 the standalone installer and the runtime. No download happens during cleanup.
+
+MacTools desktop limits default application discovery to local installation
+directories. In bundle-only mode the adapter reports other installations as
+unchecked, retaining Mole's shared-data and login-item protections. Expanded
+discovery remains available by explicit selection.
+The desktop basic user-cache scan also skips redirected cache and log entries,
+diagnostic reports and com.apple.* directories before sizing them.

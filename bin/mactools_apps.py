@@ -24,7 +24,7 @@ from mactools_runtime import text
 APP_ID = re.compile(r'app-[0-9a-f]{64}\Z')
 
 
-def _environment():
+def _environment(*, local_only=False):
     env = dict(os.environ)
     # Do not inherit test bypasses, shell initialization hooks, or Mole state.
     for key in list(env):
@@ -34,6 +34,8 @@ def _environment():
     env.update(HOME=str(Path.home().resolve()), HOMEBREW_NO_AUTO_UPDATE='1',
                HOMEBREW_NO_ENV_HINTS='1', HOMEBREW_NO_COLOR='1',
                MACTOOLS_APPS_PYTHON=sys.executable)
+    if local_only:
+        env["MOLE_LOCAL_APPS_ONLY"] = "1"
     return env
 
 
@@ -92,7 +94,7 @@ def _app(path, bundle_id='', name=''):
                _safe_text(bundle_id), store=_store_installed(location))
 
 
-def installed_apps(timeout=15):
+def installed_apps(timeout=15, *, local_only=False):
     """List eligible apps using Mole's discovery policy, without scanning data."""
     with tempfile.TemporaryDirectory(prefix='mactools-app-list-') as temporary:
         folder = Path(temporary)
@@ -100,7 +102,7 @@ def installed_apps(timeout=15):
         output = folder / 'apps.bin'
         output.touch(mode=0o600)
         status = run_engine(['/bin/bash', str(folder / 'engine/mactools-apps.sh'),
-                             'list', str(output)], _environment(), timeout)
+                             'list', str(output)], _environment(local_only=local_only), timeout)
         if status:
             raise ValueError(text('无法读取本机应用列表。', 'Could not read installed applications.'))
         records = output.read_bytes().split(b'\0')
@@ -119,12 +121,13 @@ def installed_apps(timeout=15):
         return sorted(found.values(), key=lambda app: (app.name.casefold(), app.path))
 
 
-def resolve_apps(ids, timeout=15):
+def resolve_apps(ids, timeout=15, *, local_only=False):
     """Resolve only emitted IDs; no arbitrary path from a search query is used."""
     ids = list(dict.fromkeys(ids))
     if not ids or any(not APP_ID.fullmatch(value) for value in ids):
         raise ValueError('Invalid application selection.')
-    found = {app.id: app for app in installed_apps(timeout)}
+    inventory = installed_apps(timeout, local_only=True) if local_only else installed_apps(timeout)
+    found = {app.id: app for app in inventory}
     if any(value not in found for value in ids):
         raise ValueError(text('所选应用已变化，请刷新后重新选择。',
                               'Selected application changed; refresh and select it again.'))
@@ -233,8 +236,9 @@ class Leftover:
 
 class AppUninstallPlan:
     """A private snapshot of exact app bundles and chosen Mole leftovers."""
-    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120, *, interactive=True):
+    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120, *, interactive=True, bundle_only=False):
         self.interactive = interactive
+        self.bundle_only = bundle_only
         self.apps = list({app.id: app for app in apps}.values())
         if not self.apps:
             raise ValueError('No applications selected.')
@@ -289,7 +293,10 @@ class AppUninstallPlan:
             argv.append('0' if clean_leftovers else '1')
         budget = timeout if timeout is not None else self.scan_timeout
         try:
-            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply' and self.interactive)
+            env = _environment(local_only=self.bundle_only)
+            if self.bundle_only:
+                env['MOLE_BUNDLE_ONLY'] = '1'
+            status = run_engine(argv, env, budget, interactive=mode == 'apply' and self.interactive)
         except subprocess.TimeoutExpired as error:
             self.reviewed = False
             if mode != 'preview':
@@ -329,6 +336,8 @@ class AppUninstallPlan:
         approved = self._approved_identities()
         if self._needs_choice and approved.keys() != {os.fsencode(app.path) for app in self.apps}:
             raise ValueError('Unexpected targets before leftover selection.')
+        if self.bundle_only and any(options):
+            raise ValueError('Unexpected leftovers in app-only preview.')
         self._snapshots = {**self._approved_identities('details.bin.optional'), **approved}
         for i, app in enumerate(self.apps):
             for personal in (False, True):

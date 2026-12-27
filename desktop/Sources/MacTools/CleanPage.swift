@@ -74,6 +74,7 @@ struct CleanPage: View {
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
     @ViewState private var selection = CleanSelection([])
+    @ViewState private var extended = false
     @ViewState private var loading = true
     @ViewState private var error: String?
     @ViewState private var query = ""
@@ -86,6 +87,10 @@ struct CleanPage: View {
     var body: some View {
         VStack(spacing: 15) {
             Heading(lang("系统清理", "System cleanup")) {
+                ScanScopeToggle(extended: $extended, title: lang("扩展扫描", "Extended scan"),
+                                detail: lang("显示更多清理项目。扫描时 macOS 可能请求访问下载、废纸篓或其他应用的数据。",
+                                             "Show more categories. macOS may request access to Downloads, Trash or other apps’ data when scanning."))
+                    .disabled(loading || pending != nil)
                 SearchField(lang("搜索清理项目", "Search categories"), query: $query, id: "clean.search")
                     .frame(maxWidth: 307)
                 if pending != nil {
@@ -116,7 +121,8 @@ struct CleanPage: View {
                     .panelCard()
             }
         }
-        .task(id: model.refresh) {
+        .task(id: [model.refresh, extended ? 1 : 0]) {
+            group = nil
             cancelPending()
             loading = true
             error = nil
@@ -127,7 +133,7 @@ struct CleanPage: View {
             do {
                 let categories = try await source.request(["categories"], as: [CleanCategory].self)
                 guard !Task.isCancelled else { return }
-                selection = CleanSelection(categories)
+                selection = CleanSelection(categories.filter { extended || $0.extended != true })
             } catch {
                 guard !Task.isCancelled else { return }
                 self.error = error.localizedDescription
@@ -217,8 +223,8 @@ struct CleanPage: View {
     }
 
     private func requestPlan(scan: Bool) {
-        let ids = selection.chosen.map(\.id)
-        guard !ids.isEmpty, pending == nil, review == nil else { return }
+        let ids = (extended ? ["--extended"] : []) + selection.chosen.map(\.id)
+        guard !selection.ids.isEmpty, pending == nil, review == nil else { return }
         let source = Bridge(language: lang.rawValue)
         pending = source
         preparing = !scan
@@ -234,7 +240,7 @@ struct CleanPage: View {
                 } else {
                     let plan = try await source.request(["clean"] + ids, as: ReviewedPlan.self)
                     guard pending === source else { return }
-                    review = ReviewSession(.clean(count: ids.count), plan: plan, owner: source)
+                    review = ReviewSession(.clean(count: selection.ids.count), plan: plan, owner: source)
                 }
             } catch {
                 guard pending === source else { return }
@@ -258,6 +264,7 @@ private struct CleanSummary: View {
         let measured = items.compactMap(\.size)
         let total = Metric.sum(measured) ?? 0
         let scanned = !selection.scanned.isDisjoint(with: selection.ids)
+        let groups = CleanGroup.allCases.filter { group in selection.categories.contains { $0.section == group } }
         return HStack(spacing: 26) {
             VStack(alignment: .leading, spacing: 7) {
                 if pending {
@@ -280,7 +287,7 @@ private struct CleanSummary: View {
             VStack(spacing: 12) {
                 GeometryReader { proxy in
                     HStack(spacing: 0) {
-                        ForEach(CleanGroup.allCases) { current in
+                        ForEach(groups) { current in
                             let members = (items.isEmpty ? selection.categories : items).filter { $0.section == current }
                             let subtotal = Metric.sum(members.compactMap(\.size)) ?? 0
                             let share = total > 0 ? Double(subtotal) / Double(total)
@@ -294,7 +301,7 @@ private struct CleanSummary: View {
                 .frame(height: 14)
                 .help(total > 0 ? lang("已测量的大小分布", "Measured sizes") : lang("项目数量分布", "Number of categories"))
                 HStack(spacing: 12) {
-                    ForEach(CleanGroup.allCases) { current in
+                    ForEach(groups) { current in
                         let active = current == group
                         Button {
                             group = active ? nil : current
@@ -310,7 +317,7 @@ private struct CleanSummary: View {
                         .buttonStyle(HoverStyle(selected: active))
                         .accessibilityIdentifier("clean.filter." + current.id)
                         .accessibilityAddTraits(active ? .isSelected : [])
-                        if current != .other { Spacer(minLength: 0) }
+                        if current != groups.last { Spacer(minLength: 0) }
                     }
                 }
             }

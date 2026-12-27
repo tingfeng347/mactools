@@ -12,6 +12,8 @@ import Testing
     #expect(Set(categories.map(\.id)).count == categories.count)
     #expect(categories.allSatisfy { $0.size == nil })
     #expect(categories.contains { $0.id == "xcode-derived" && $0.group == "dev" })
+    #expect(categories.contains { $0.id == "trash" && $0.extended == true })
+    #expect(categories.contains { $0.id == "user-cache" && $0.extended == false })
     let english = Bridge(language: "en")
     defer { english.cancel() }
     let translated = try await english.request(["categories"], as: [CleanCategory].self)

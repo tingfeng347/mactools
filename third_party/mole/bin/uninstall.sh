@@ -525,6 +525,10 @@ uninstall_print_app_search_dirs() {
         "/Library/Input Methods"
         "$HOME/Library/Input Methods"
     )
+    if [[ "${MOLE_LOCAL_APPS_ONLY:-0}" == 1 ]]; then
+        printf '%s\n' "${app_dirs[@]}"
+        return 0
+    fi
     local playcover_apps_dir
     playcover_apps_dir=$(mole_playcover_apps_dir)
     [[ -d "$playcover_apps_dir" ]] && app_dirs+=("$playcover_apps_dir")

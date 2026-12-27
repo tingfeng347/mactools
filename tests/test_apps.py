@@ -352,6 +352,43 @@ ma_apps_main "$@"
         with self.assertRaises(ValueError):
             plan.reviewed_size(str(path))
 
+    def test_local_inventory_skips_playcover_and_external_volumes(self):
+        script = r"""
+source "$1"
+mole_playcover_apps_dir() { touch "$HOME/playcover-probed"; }
+uninstall_print_app_search_dirs
+"""
+        result = subprocess.run(['/bin/bash', '-c', script, 'test',
+                                 str(ROOT / 'third_party/mole/mactools-apps.sh')],
+                                env=apps._environment(local_only=True), text=True,
+                                capture_output=True, timeout=10, check=True)
+        self.assertFalse((self.home / 'playcover-probed').exists())
+        self.assertEqual(result.stdout.splitlines(), ['/Applications', str(self.home / 'Applications'),
+                                                      '/Library/Input Methods', str(self.home / 'Library/Input Methods')])
+
+    def test_bundle_only_never_probes_other_installations_or_leftovers(self):
+        path = self.app('Example')
+        keep = self.file('Library/Caches/net.mactools.fixture/data')
+        plan = self.plan(path, interactive=False, bundle_only=True)
+        original = self.unpack
+        def isolate(destination):
+            original(destination)
+            script = destination / 'mactools-apps.sh'
+            source = script.read_text().replace('ma_apps_main "$@"', """
+uninstall_live_bundle_has_other_install() { touch "$HOME/scanned"; return 1; }
+find_app_files() { touch "$HOME/scanned"; return 1; }
+ma_apps_main "$@"
+""")
+            script.write_text(source)
+        apps.unpack_bundle.side_effect = isolate
+        plan.preview()
+        self.assertFalse(plan.leftovers)
+        plan.choose_leftovers([])
+        self.assertEqual(plan.apply(30, clean_leftovers=False), 0, self.output)
+        self.assertFalse((self.home / 'scanned').exists())
+        self.assertTrue(keep.exists())
+        self.assertFalse(path.exists())
+
     def test_headless_uninstall_cannot_start_an_admin_request(self):
         path = self.app()
         plan = self.plan(path, interactive=False)

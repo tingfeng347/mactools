@@ -285,3 +285,28 @@ struct OutputText: View {
         }
     }
 }
+
+struct ScanScopeToggle: View {
+    @Environment(\.language) private var lang
+    @Binding var extended: Bool
+    let title: String
+    let detail: String
+    @ViewState private var confirming = false
+
+    var body: some View {
+        Toggle(title, isOn: Binding(get: { extended }, set: { value in
+            if value { confirming = true } else { extended = false }
+        }))
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .fixedSize()
+        .help(detail)
+        .accessibilityIdentifier("scan.extended")
+        .alert(title, isPresented: $confirming) {
+            Button(lang("取消", "Cancel"), role: .cancel) {}
+            Button(lang("开启", "Enable")) { extended = true }
+        } message: {
+            Text(detail)
+        }
+    }
+}

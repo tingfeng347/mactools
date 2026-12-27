@@ -76,6 +76,38 @@ class Session(unittest.TestCase):
                 self.assertIn('error', self.run_bridge(*args, success=False)[0])
         self.assertFalse((self.home / 'file').exists())
 
+    def test_protected_locations_require_explicit_extended_scan(self):
+        rows = self.run_bridge('categories')[0]['data']
+        flags = {r['id']: r['extended'] for r in rows}
+        self.assertFalse(flags['user-cache'])
+        self.assertFalse(flags['xcode-derived'])
+        for name in ('trash', 'mail-downloads', 'group-cache', 'project-cache', 'large-files'):
+            self.assertTrue(flags[name])
+            for estimate in (True, False):
+                with patch.object(plans, 'MolePlan') as engine:
+                    with self.assertRaisesRegex(ValueError, 'extended|扩展'):
+                        plans.cleanup(Mock(), [name], estimate=estimate)
+                    engine.assert_not_called()
+
+    def test_extended_scan_only_on_request(self):
+        with patch.object(plans, 'MolePlan', side_effect=RuntimeError('scan started')):
+            with self.assertRaisesRegex(RuntimeError, 'scan started'):
+                plans.cleanup(Mock(), ['group-cache'], extended=True, estimate=True)
+
+    def test_basic_cache_scan_skips_protected_and_redirected_entries(self):
+        for directory in ('Library/Caches', 'Library/Logs'):
+            root = self.home / directory
+            for name in ('org.fixture.mock', 'com.apple.Mock'):
+                folder = root / name
+                folder.mkdir(parents=True)
+                (folder / 'data').write_bytes(b'foo')
+            (root / 'redirected').symlink_to(root / 'com.apple.Mock')
+        preview, = self.run_bridge('clean', 'user-cache')
+        output = preview['data']['output']
+        self.assertIn('org.fixture.mock', output)
+        self.assertNotIn('com.apple.Mock', output)
+        self.assertNotIn('redirected', output)
+
     def test_estimate_and_cancel_preserve_cache(self):
         target = self.setup_cache()
         data = self.run_bridge('estimate', 'xcode-derived')[0]['data']
@@ -264,9 +296,17 @@ class PlanTests(unittest.TestCase):
             self.addCleanup(obj.stop)
             obj.start()
 
+    def test_default_preview_uses_only_the_bundle(self):
+        self.plan.leftovers = {}
+        self.channel.read.side_effect = [{'paths': []}, EOFError]
+        with self.assertRaises(EOFError):
+            plans.uninstall(self.channel, 'key')
+        plans.AppUninstallPlan.assert_called_once_with([self.app], interactive=False, bundle_only=True)
+        plans.resolve_apps.assert_called_once_with(['key'], local_only=True)
+
     def test_reviewed_personal_selection_and_exact_plan(self):
-        plans.uninstall(self.channel, 'key')
-        plans.AppUninstallPlan.assert_called_once_with([self.app], interactive=False)
+        plans.uninstall(self.channel, 'key', extended=True)
+        plans.AppUninstallPlan.assert_called_once_with([self.app], interactive=False, bundle_only=False)
         self.plan.preview.assert_called_once_with(prepare_menu=True)
         self.assertFalse(self.channel.send.call_args_list[0].args[0]['leftovers'][0]['selected'])
         self.assertEqual(self.channel.send.call_args_list[1].args[0]['size'], 18)
