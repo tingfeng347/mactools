@@ -73,6 +73,7 @@ struct CleanPage: View {
     @Environment(DesktopModel.self) private var model
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
+    @Environment(\.workspace) private var workspace
     @ViewState private var selection = CleanSelection([])
     @ViewState private var extended = false
     @ViewState private var loading = true
@@ -85,40 +86,29 @@ struct CleanPage: View {
     @ViewState private var review: ReviewSession?
 
     var body: some View {
-        VStack(spacing: 15) {
-            Heading(lang("系统清理", "System cleanup")) {
+        VStack(spacing: 0) {
+            PageToolbar(title: lang("系统清理", "System cleanup"), canRefresh: pending == nil) {
+                Spacer(minLength: 0)
                 ScanScopeToggle(extended: $extended, title: lang("扩展扫描", "Extended scan"),
                                 detail: lang("显示更多清理项目。扫描时 macOS 可能请求访问下载、废纸篓或其他应用的数据。",
                                              "Show more categories. macOS may request access to Downloads, Trash or other apps’ data when scanning."))
                     .disabled(loading || pending != nil)
-                SearchField(lang("搜索清理项目", "Search categories"), query: $query, id: "clean.search")
-                    .frame(maxWidth: 307)
-                if pending != nil {
-                    Button(lang("取消", "Cancel")) { cancelPending() }
-                        .accessibilityIdentifier("clean.cancel")
-                } else {
-                    Button {
-                        requestPlan(scan: true)
-                    } label: {
-                        Label(lang("扫描所选", "Scan selected"), systemImage: "magnifyingglass.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(selection.ids.isEmpty || loading)
-                    .accessibilityIdentifier("clean.scan")
-                }
+                let compact = workspace.compact || model.updating
+                SearchField(lang("搜索清理项目", "Search categories"), query: $query, id: "clean.search", compact: compact)
+                    .frame(width: compact ? 34 : min(252, workspace.width * 0.28))
+                    .disabled(pending != nil)
             }
             if loading {
-                Placeholder(title: lang("正在读取清理项目", "Loading categories")).panelCard()
+                Placeholder(title: lang("正在读取清理项目", "Loading categories"))
             } else if let error, selection.categories.isEmpty {
                 Placeholder(title: lang("无法列出清理项目", "Categories unavailable"),
-                            symbol: "exclamationmark.triangle", detail: error, retry: model.reload).panelCard()
+                            symbol: "exclamationmark.triangle", detail: error, retry: model.reload)
             } else {
                 CleanSummary(selection: selection, group: $group, pending: pending != nil, preparing: preparing)
                     .disabled(pending != nil)
-                    .panelCard()
-                list
-                    .disabled(pending != nil)
-                    .panelCard()
+                    .background(colors.grouped, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 14)
+                list.padding(.horizontal, 20)
             }
         }
         .task(id: [model.refresh, extended ? 1 : 0]) {
@@ -160,29 +150,27 @@ struct CleanPage: View {
 
     private var list: some View {
         let matches = selection.matching(query, group: group, onlySelected: onlySelected)
-        return VStack(spacing: 8) {
-            HStack {
-                Text(lang("清理项目", "Categories")).font(.system(size: 18, weight: .semibold))
+        return VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Text(extended ? lang("清理项目", "Categories") : lang("常用缓存", "Common caches"))
+                    .font(.system(size: 19, weight: .bold))
                 Text(String(matches.count)).foregroundStyle(colors.secondary)
                 Spacer()
-                Button(onlySelected ? lang("显示全部", "Show all") : lang("仅看已选", "Show selected")) {
-                    onlySelected.toggle()
-                    query = ""
-                    group = nil
+                if pending != nil {
+                    Button(lang("取消", "Cancel")) { cancelPending() }
+                        .accessibilityIdentifier("clean.cancel")
+                } else {
+                    let scanned = !selection.ids.isEmpty && selection.ids.isSubset(of: selection.scanned)
+                    Button(scanned ? lang("重新扫描", "Scan again") : lang("扫描所选", "Scan selected")) {
+                        requestPlan(scan: true)
+                    }
+                    .foregroundStyle(colors.action)
+                    .disabled(selection.ids.isEmpty || loading)
+                    .accessibilityIdentifier("clean.scan")
                 }
-                .buttonStyle(.borderless)
-                .disabled(selection.ids.isEmpty && !onlySelected)
-                .accessibilityIdentifier("clean.selected")
-                Button(lang("清空选择", "Deselect all")) {
-                    selection.clear()
-                    onlySelected = false
-                }
-                .buttonStyle(.borderless)
-                .disabled(selection.ids.isEmpty)
-                .accessibilityIdentifier("clean.deselect")
             }
-            .padding(.horizontal, 7)
-            .frame(height: 34)
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 5).frame(height: 44)
             if matches.isEmpty {
                 Placeholder(title: lang("没有匹配的项目", "No matching categories"), symbol: "magnifyingglass")
             } else {
@@ -193,28 +181,43 @@ struct CleanPage: View {
                                      selected: Binding(get: { selection.ids.contains(item.id) },
                                                        set: { selection.set(item, $0) }),
                                      scanned: selection.scanned.contains(item.id))
-                            Rule().padding(.leading, 74)
                         }
                     }
                 }
+                .disabled(pending != nil)
             }
-            HStack {
+            Label(lang("扫描不会删除文件", "Scanning does not delete files"), systemImage: "info.circle")
+                .font(.system(size: 13)).foregroundStyle(colors.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 5).frame(height: 40)
+            Rule()
+            HStack(spacing: 16) {
                 let n = selection.ids.count
                 Text(lang("已选 \(n) 项", "\(n) selected")).fontWeight(.medium)
-                if n > 0, let size = Metric.sum(selection.chosen.map(\.size)) {
-                    Text("·  " + lang("扫描合计 ", "Scanned ") + Metric.size(size))
-                        .foregroundStyle(colors.secondary)
+                Button(lang("清空选择", "Deselect all")) {
+                    selection.clear()
+                    onlySelected = false
                 }
-                Spacer()
+                .foregroundStyle(colors.action)
+                .disabled(selection.ids.isEmpty)
+                .accessibilityIdentifier("clean.deselect")
+                Button(onlySelected ? lang("显示全部", "Show all") : lang("仅看已选", "Show selected")) {
+                    onlySelected.toggle()
+                    query = ""
+                    group = nil
+                }
+                .foregroundStyle(colors.action)
+                .disabled(selection.ids.isEmpty && !onlySelected)
+                .accessibilityIdentifier("clean.selected")
+                Spacer(minLength: 4)
                 Button(lang("查看清理计划", "Review cleanup")) { requestPlan(scan: false) }
                     .buttonStyle(PrimaryStyle())
                     .disabled(selection.ids.isEmpty || model.updating)
                     .accessibilityIdentifier("clean.review")
             }
-            .padding(.horizontal, 7)
-            .padding(.top, 4)
+            .lineLimit(1).buttonStyle(.borderless)
+            .disabled(pending != nil)
+            .padding(.horizontal, 5).frame(height: 64)
         }
-        .padding(15)
     }
 
     private func cancelPending() {
@@ -262,10 +265,10 @@ private struct CleanSummary: View {
     var body: some View {
         let items = selection.chosen
         let measured = items.compactMap(\.size)
-        let total = Metric.sum(measured) ?? 0
+        let total = measured.isEmpty ? nil : Metric.sum(measured)
         let scanned = !selection.scanned.isDisjoint(with: selection.ids)
         let groups = CleanGroup.allCases.filter { group in selection.categories.contains { $0.section == group } }
-        return HStack(spacing: 26) {
+        return HStack(spacing: 20) {
             VStack(alignment: .leading, spacing: 7) {
                 if pending {
                     ProgressView().controlSize(.small)
@@ -273,33 +276,50 @@ private struct CleanSummary: View {
                 } else if scanned {
                     Text(lang("已测量 \(measured.count)/\(items.count) 项", "\(measured.count)/\(items.count) measured"))
                         .foregroundStyle(colors.secondary)
-                    Text(measured.isEmpty ? "—" : Metric.size(total))
-                        .font(.system(size: 28, weight: .bold))
+                    Text(Metric.size(total))
+                        .font(.system(size: 36, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
                         .help(lang("扫描值可能重叠，实际释放量以执行结果为准。",
                                    "Scanned sizes may overlap. Actual space reclaimed may vary."))
                 } else {
-                    Text(lang("选择清理项目", "Choose categories")).font(.system(size: 18, weight: .semibold))
+                    Text(items.isEmpty ? lang("选择清理项目", "Choose categories")
+                         : lang("\(items.count) 项待扫描", "\(items.count) selected to scan"))
+                        .font(.system(size: 18, weight: .semibold))
                     Text(lang("扫描估算大小，再核对计划", "Scan for sizes and review the plan"))
                         .font(.system(size: 13)).foregroundStyle(colors.secondary)
                 }
             }
-            .frame(minWidth: 226, alignment: .leading)
+            .frame(width: 193, alignment: .leading)
+            Rule(vertical: true).frame(height: 60)
             VStack(spacing: 12) {
                 GeometryReader { proxy in
-                    HStack(spacing: 0) {
-                        ForEach(groups) { current in
-                            let members = (items.isEmpty ? selection.categories : items).filter { $0.section == current }
-                            let subtotal = Metric.sum(members.compactMap(\.size)) ?? 0
-                            let share = total > 0 ? Double(subtotal) / Double(total)
-                                : Double(members.count) / Double(max(1, items.isEmpty ? selection.categories.count : items.count))
-                            current.color(colors).opacity(0.77)
-                                .frame(width: proxy.size.width * share)
+                    if let total, total > 0 {
+                        HStack(spacing: 0) {
+                            ForEach(groups) { current in
+                                let subtotal = Metric.sum(items.filter { $0.section == current }.compactMap(\.size)) ?? 0
+                                let share = Double(subtotal) / Double(total)
+                                current.color(colors)
+                                    .frame(width: proxy.size.width * share)
+                                    .overlay {
+                                        if proxy.size.width * share > 55 {
+                                            Text(Metric.percent(share * 100)).font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(colors.dark ? Color.black : .white)
+                                        }
+                                    }
+                            }
                         }
+                        .clipShape(Capsule())
+                        .help(lang("已测量的大小分布", "Measured sizes"))
+                    } else {
+                        Capsule().fill(colors.highlight)
+                            .overlay {
+                                Text(total == 0 ? lang("已测量 0 B", "0 B measured")
+                                     : scanned ? lang("大小暂不可用", "Sizes unavailable")
+                                     : lang("扫描后显示大小分布", "Scan to see sizes"))
+                                    .font(.system(size: 12)).foregroundStyle(colors.secondary)
+                            }
                     }
-                    .clipShape(Capsule())
                 }
-                .frame(height: 14)
-                .help(total > 0 ? lang("已测量的大小分布", "Measured sizes") : lang("项目数量分布", "Number of categories"))
+                .frame(height: 24)
                 HStack(spacing: 12) {
                     ForEach(groups) { current in
                         let active = current == group
@@ -308,7 +328,9 @@ private struct CleanSummary: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Circle().fill(current.color(colors)).frame(width: 9, height: 9)
-                                Text(current.title(lang)).lineLimit(1).minimumScaleFactor(0.8)
+                                let subtotal = items.filter { $0.section == current }.compactMap(\.size)
+                                let suffix = subtotal.isEmpty ? "" : " " + Metric.size(Metric.sum(subtotal))
+                                Text(current.title(lang) + suffix).lineLimit(1).minimumScaleFactor(0.78)
                             }
                             .font(.system(size: 14, weight: active ? .semibold : .regular))
                             .padding(.horizontal, 6)
@@ -335,7 +357,7 @@ private struct CleanRow: View {
     @ViewState private var expanded = false
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 16) {
             Toggle(item.name, isOn: $selected)
                 .labelsHidden()
                 .accessibilityIdentifier("clean.category." + item.id)
@@ -343,8 +365,9 @@ private struct CleanRow: View {
                 expanded.toggle()
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: item.section.symbol).font(.system(size: 19))
-                        .foregroundStyle(item.section.color(colors)).frame(width: 27)
+                    Image(systemName: symbol).font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white).frame(width: 40, height: 40)
+                        .background(item.section.color(colors).gradient, in: RoundedRectangle(cornerRadius: 10))
                     VStack(alignment: .leading, spacing: 5) {
                         Text(item.name).fontWeight(.medium).lineLimit(expanded ? nil : 1)
                             .truncationMode(.tail)
@@ -363,14 +386,29 @@ private struct CleanRow: View {
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(colors.secondary)
                 }
                 .padding(.horizontal, 9)
-                .padding(.vertical, 12)
-                .frame(minHeight: 47)
+                .padding(.vertical, 7)
+                .frame(minHeight: 56)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(HoverStyle())
+            .buttonStyle(.plain)
             .help(item.detail)
             .accessibilityIdentifier("clean.detail." + item.id)
         }
-        .padding(.leading, 7)
+        .padding(.horizontal, 15)
+        .modifier(SelectionBackground(selected: selected))
+        .overlay(alignment: .bottom) {
+            if !selected { Rule().padding(.leading, 107).padding(.trailing, 12) }
+        }
+    }
+
+    private var symbol: String {
+        switch item.id {
+        case "xcode-derived", "go-cache", "ccache": "hammer"
+        case "pip-cache", "uv-cache": "chevron.left.forwardslash.chevron.right"
+        case "formula-cache", "cask-cache", "npm-cache", "pnpm-store": "shippingbox"
+        case "trash": "trash"
+        case "downloads": "arrow.down.to.line"
+        default: item.section.symbol
+        }
     }
 }

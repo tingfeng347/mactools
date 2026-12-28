@@ -93,6 +93,9 @@ struct ReviewSheet: View {
         }
         switch session.kind {
         case .packages(let action, let count):
+            if count == 1, action == .update, let package = session.plan.packages?.first {
+                return lang("仅更新 ", "Update only ") + package.name
+            }
             return action.verb(lang) + lang(" \(count) 个软件包", " \(count) package\(count == 1 ? "" : "s")")
         case .uninstall(let name, _): return lang("卸载 ", "Uninstall ") + name
         case .clean(let count): return lang("清理计划 · \(count) 项", "Cleanup plan · \(count) selected")
@@ -114,6 +117,12 @@ struct ReviewSheet: View {
         case .clean:
             lang("下列操作可能无法撤销。扫描大小仅供参考。", "Some actions cannot be undone. Scanned sizes are estimates.")
         }
+    }
+
+    private var previewHeight: CGFloat {
+        guard case .packages = session.kind, let rows = session.plan.packages,
+              session.result?.success != false, session.plan.note?.isEmpty != false else { return 276 }
+        return min(276, max(72, CGFloat(rows.count) * 58 + 10))
     }
 
     private var destructive: Bool {
@@ -166,7 +175,7 @@ struct ReviewSheet: View {
                                     .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
                             }
                             ForEach(rows) { row in
-                                PackageLabel(row: row, action: action).frame(minHeight: 56)
+                                PackageLabel(row: row, action: action, reviewing: true).frame(minHeight: 56)
                                 Rule()
                             }
                         }
@@ -176,7 +185,7 @@ struct ReviewSheet: View {
                     OutputText(value: session.result?.output ?? session.plan.output)
                 }
             }
-            .frame(height: 276)
+            .frame(height: previewHeight)
             .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
             .id(session.result != nil)
             if session.isUpdate && session.result == nil {

@@ -1,17 +1,17 @@
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case dashboard, monitor, uninstall, clean, software, tools, settings
+    case dashboard, monitor, software, uninstall, clean, tools, settings
 
     var id: String { rawValue }
 
     func title(_ language: Language) -> String {
         switch self {
-        case .dashboard: language("仪表盘", "Overview")
-        case .monitor: language("监控", "Monitor")
-        case .uninstall: language("卸载", "Uninstall")
-        case .clean: language("清理", "Clean")
-        case .software: language("软件", "Software")
+        case .dashboard: language("总览", "Overview")
+        case .monitor: language("实时监控", "Monitor")
+        case .uninstall: language("应用卸载", "Uninstall")
+        case .clean: language("系统清理", "Cleanup")
+        case .software: language("软件管理", "Software")
         case .tools: language("工具", "Tools")
         case .settings: language("设置", "Settings")
         }
@@ -23,8 +23,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .monitor: "waveform.path.ecg"
         case .uninstall: "square.grid.2x2"
         case .clean: "paintbrush"
-        case .software: "shippingbox"
-        case .tools: "wrench.and.screwdriver"
+        case .software: "cube"
+        case .tools: "wrench"
         case .settings: "gearshape"
         }
     }

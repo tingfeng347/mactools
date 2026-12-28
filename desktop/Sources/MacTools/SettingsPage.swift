@@ -5,42 +5,100 @@ struct SettingsPage: View {
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
 
+    @ViewState private var help = false
+
     var body: some View {
         @Bindable var preferences = model.preferences
-        GeometryReader { proxy in
-            let compact = proxy.size.height < 560
-            let inset: CGFloat = compact ? 20 : 26
-            VStack(alignment: .leading, spacing: compact ? 14 : 18) {
-                Heading(lang("设置", "Settings")) {}
-                VStack(alignment: .leading, spacing: compact ? 13 : 18) {
-                    label("circle.lefthalf.filled", lang("外观", "Appearance"))
-                    AppearanceChoices(selection: $preferences.appearance)
-                        .frame(height: compact ? 137 : 170)
-                }
-                .padding(inset)
-                .panelCard()
-                VStack(spacing: 0) {
-                    HStack {
-                        label("globe", lang("界面语言", "Language"))
-                        Spacer(minLength: 16)
-                        LanguageChoices(selection: $preferences.language)
-                            .frame(width: 348)
+        VStack(spacing: 0) {
+            PageToolbar(title: lang("设置", "Settings"), refresh: false) {
+                Spacer()
+                IconButton(lang("使用指南", "Getting started"), "questionmark.circle") { help = true }
+                    .accessibilityIdentifier("settings.help")
+            }
+            GeometryReader { proxy in
+                let compact = proxy.size.height < 620
+                ScrollView {
+                    VStack(alignment: .leading, spacing: compact ? 16 : 23) {
+                        section(lang("外观", "Appearance")) {
+                            HStack {
+                                label("circle.lefthalf.filled", lang("主题", "Theme"))
+                                Spacer(minLength: 14)
+                                AppearanceChoices(selection: $preferences.appearance)
+                                    .frame(width: min(506, proxy.size.width * 0.59), height: compact ? 110 : 133)
+                            }
+                            .padding(.vertical, compact ? 8 : 13)
+                            Rule()
+                            HStack {
+                                label("globe", lang("界面语言", "Language"))
+                                Spacer(minLength: 16)
+                                LanguageChoices(selection: $preferences.language)
+                            }
+                            .frame(height: compact ? 49 : 58)
+                        }
+                        section(lang("实时监控", "Monitoring")) {
+                            HStack {
+                                label("timer", lang("刷新间隔", "Refresh interval"),
+                                      subtitle: lang("影响总览和监控页", "For Overview and Monitor"))
+                                Spacer(minLength: 16)
+                                IntervalControl(preferences: preferences)
+                            }
+                            .frame(height: compact ? 62 : 73)
+                        }
+                        section(lang("软件更新", "Software updates")) {
+                            HStack {
+                                label("bell", lang("完成时发送系统通知", "Notify when updates finish"),
+                                      subtitle: lang("使用其他应用时也能收到提醒", "Get a notification while using other apps"))
+                                Spacer(minLength: 8)
+                                UpdateNotificationPreference()
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                            }
+                            .frame(height: compact ? 61 : 70)
+                            Rule()
+                            HStack {
+                                label("rectangle.topthird.inset.filled", lang("通知预览", "Notification preview"))
+                                Spacer(minLength: 12)
+                                preview
+                            }
+                            .frame(height: compact ? 75 : 86)
+                        }
                     }
-                    .frame(height: compact ? 75 : 86)
-                    Rule()
-                    HStack {
-                        label("timer", lang("监控刷新间隔", "Refresh interval"),
-                              subtitle: lang("用于仪表盘和实时监控", "For Overview and Monitor"))
-                        Spacer(minLength: 16)
-                        IntervalControl(preferences: preferences)
-                    }
-                    .frame(height: compact ? 82 : 98)
+                    .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 20)
                 }
-                .padding(.horizontal, inset)
-                .panelCard()
-                Spacer(minLength: 0)
             }
         }
+        .sheet(isPresented: $help) { GettingStarted() }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 17, weight: .semibold))
+                .padding(.leading, 6).accessibilityAddTraits(.isHeader)
+            VStack(spacing: 0) { content() }
+                .padding(.horizontal, 20)
+                .background(colors.grouped, in: RoundedRectangle(cornerRadius: 11))
+        }
+    }
+
+    private var preview: some View {
+        let latest = model.lastUpdate.flatMap { $0.result?.success == true ? $0 : nil }
+        return HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 23)).foregroundStyle(colors.action)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(latest?.updateTitle(lang) ?? lang("软件更新已完成", "Updates completed"))
+                    .font(.system(size: 14, weight: .semibold))
+                Text(latest?.updateNames ?? lang("这里会显示已更新的软件名称", "Updated package names appear here"))
+                    .font(.system(size: 13)).foregroundStyle(colors.secondary)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(width: 320, height: 56)
+        .background(colors.background, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(colors.divider, lineWidth: 0.5) }
+        .accessibilityIdentifier("settings.notificationPreview")
     }
 
     private func label(_ icon: String, _ title: String, subtitle: String? = nil) -> some View {
@@ -48,7 +106,7 @@ struct SettingsPage: View {
             Image(systemName: icon).font(.system(size: 20)).frame(width: 26)
                 .foregroundStyle(colors.secondary).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 17, weight: .semibold))
+                Text(title).font(.system(size: 15, weight: .medium))
                 if let subtitle {
                     Text(subtitle).font(.system(size: 13)).foregroundStyle(colors.secondary)
                 }
@@ -79,23 +137,20 @@ private struct AppearanceChoices: View {
                 Button {
                     selection = choice
                 } label: {
-                    VStack(spacing: 10) {
+                    VStack(spacing: 6) {
                         ThemeSample(mode: choice)
-                            .clipShape(RoundedRectangle(cornerRadius: 11))
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(colors.divider, lineWidth: 0.6) }
+                            .shadow(color: .black.opacity(0.09), radius: 3, y: 2)
                             .padding(4)
                             .overlay {
                                 RoundedRectangle(cornerRadius: 15)
                                     .strokeBorder(selected ? colors.blue : hovered == choice
                                         ? colors.secondary.opacity(0.42) : .clear, lineWidth: 2)
                             }
-                        HStack(spacing: 6) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? colors.blue : colors.secondary.opacity(0.6))
-                            Text(label(choice)).fontWeight(selected ? .semibold : .regular)
-                        }
-                        .font(.system(size: 14))
-                        .frame(height: 20)
-                        .foregroundStyle(selected ? colors.text : colors.secondary)
+                        Text(label(choice)).font(.system(size: 14, weight: selected ? .semibold : .medium))
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(colors.action).opacity(selected ? 1 : 0).frame(height: 14)
                     }
                     .contentShape(Rectangle())
                 }
@@ -113,7 +168,7 @@ private struct AppearanceChoices: View {
     }
 }
 
-// Small diagrams of the actual dashboard. Both halves share one coordinate
+// Small diagrams of the sidebar and workspace. Both halves share one coordinate
 // system so the light/dark split remains aligned as the window resizes.
 private struct ThemeSample: View {
     let mode: Appearance
@@ -132,53 +187,32 @@ private struct ThemeSample: View {
     }
 
     private func paint(in context: GraphicsContext, size: CGSize, dark: Bool) {
-        let w = size.width, h = size.height
-        let canvas = Color(white: dark ? 0.09 : 0.936)
-        let panel = Color(white: dark ? 0.18 : 1)
-        let line = Color(white: dark ? 0.34 : 0.855)
-        let ink = Color(white: dark ? 0.85 : 0.29)
         let palette = Palette(dark: dark, highContrast: false)
+        let w = size.width, h = size.height
         func block(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat,
                    _ radius: CGFloat, _ color: Color) {
             let rect = CGRect(x: x * w, y: y * h, width: width * w, height: height * h)
             context.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(color))
         }
-        block(0, 0, 1, 1, 0, canvas)
-        for index in 0..<3 {
-            block(0.046 + CGFloat(index) * 0.036, 0.095, 0.018, 0.018 * w / h, 6, line)
+        block(0, 0, 1, 1, 0, palette.background)
+        block(0, 0, 0.29, 1, 0, palette.sidebar)
+        block(0.29, 0, 0.006, 1, 0, palette.divider)
+        for (index, color) in [Color.red, Color.orange, Color.green].enumerated() {
+            block(0.048 + CGFloat(index) * 0.077, 0.08, 0.047, 0.047 * w / h, 8, color)
         }
-        block(0.856, 0.095, 0.098, 0.033, 3, line)
-        block(0.041, 0.215, 0.092, 0.16, 5, panel)
         for index in 0..<4 {
-            block(0.066, 0.27 + CGFloat(index) * 0.163, 0.042, 0.055, 3, index == 0 ? ink : line)
-        }
-        block(0.168, 0.21, 0.484, 0.68, 7, panel)
-        block(0.211, 0.31, 0.117, 0.052, 4, ink)
-        block(0.211, 0.43, 0.215, 0.027, 3, line)
-        var curve = Path()
-        let values: [CGFloat] = [0.73, 0.68, 0.71, 0.59, 0.64, 0.53, 0.67, 0.63, 0.72, 0.64, 0.57, 0.64, 0.61]
-        for (i, value) in values.enumerated() {
-            let point = CGPoint(x: (0.211 + 0.4 * CGFloat(i) / CGFloat(values.count - 1)) * w, y: value * h)
-            if i == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
-        }
-        context.stroke(curve, with: .color(palette.blue), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        block(0.686, 0.21, 0.27, 0.68, 7, panel)
-        for index in 0..<2 {
-            let y: CGFloat = index == 0 ? 0.335 : 0.613
-            block(0.725, y, 0.082, 0.04, 3, ink)
-            block(0.725, y + 0.096, 0.19, 0.045, 4, line)
-            block(0.725, y + 0.096, index == 0 ? 0.129 : 0.105, 0.045, 4,
-                  index == 0 ? palette.orange : palette.violet)
+            let y = 0.29 + CGFloat(index) * 0.165
+            if index < 3 {
+                block(0.06, y, 0.16, 0.074, 4, palette.secondary.opacity(0.35))
+            }
+            block(0.36, y, index == 3 ? 0.25 : 0.56, 0.074, 4, palette.secondary.opacity(0.27))
         }
     }
 }
 
 private struct LanguageChoices: View {
     @Environment(\.language) private var lang
-    @Environment(\.palette) private var colors
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: Language
-    @ViewState private var hovered: Language?
 
     private func label(_ item: Language) -> String {
         switch item {
@@ -189,44 +223,22 @@ private struct LanguageChoices: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        Menu {
             ForEach(Language.allCases, id: \.self) { item in
-                let selected = selection == item
                 Button { selection = item } label: {
-                    Text(label(item))
-                        .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                        .lineLimit(1)
-                        .foregroundStyle(selected || hovered == item ? colors.text : colors.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                        .contentShape(Rectangle())
+                    if item == selection { Label(label(item), systemImage: "checkmark") }
+                    else { Text(label(item)) }
                 }
-                .buttonStyle(.plain)
-                .onHover { over in hovered = over ? item : nil }
-                .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("settings.language." + item.rawValue)
             }
+        } label: {
+            Text(label(selection))
         }
-        .background {
-            GeometryReader { proxy in
-                let width = proxy.size.width / CGFloat(Language.allCases.count)
-                let index = Language.allCases.firstIndex(of: selection) ?? 0
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(colors.dark ? Color(white: 0.30) : .white)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 9)
-                            .strokeBorder(colors.highContrast ? colors.secondary : colors.divider, lineWidth: 0.6)
-                    }
-                    .shadow(color: .black.opacity(colors.dark ? 0.20 : 0.09), radius: 2, y: 1)
-                    .frame(width: width)
-                    .offset(x: width * CGFloat(index))
-                    .animation(reduceMotion ? nil : DesktopMotion.slide, value: selection)
-            }
-        }
-        .padding(4)
-        .background(colors.dark ? Color(white: 0.087) : Color(white: 0.944),
-                    in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .contain)
+        .frame(width: 174)
+        .controlSize(.large)
+        .accessibilityIdentifier("settings.language")
         .accessibilityLabel(lang("界面语言", "Language"))
+        .accessibilityValue(label(selection))
     }
 }
 
@@ -256,7 +268,7 @@ private struct IntervalControl: View {
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .frame(width: 150, height: 34)
+            .frame(width: 124, height: 32)
             .contentShape(Rectangle())
             .overlay {
                 Text(preferences.intervalLabel(preferences.interval))

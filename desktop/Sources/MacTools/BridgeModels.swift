@@ -61,6 +61,25 @@ struct ReviewedPlan: Decodable, Sendable {
 struct ActionResult: Decodable, Sendable {
     let output: String
     let success: Bool
+    var checks: [DiagnosticCheck]?
+}
+
+struct DiagnosticCheck: Decodable, Sendable, Identifiable {
+    let id, title, status, detail: String
+
+    var needsAttention: Bool { status == "WARN" || status == "FAIL" }
+}
+
+struct PackageInfo: Decodable, Sendable {
+    let name, source, title, version, description, homepage: String
+
+    var website: URL? {
+        guard let url = URL(string: homepage),
+              url.scheme?.lowercased() == "https",
+              let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil else { return nil }
+        return url
+    }
 }
 
 struct SoftwareUpdate: Codable, Identifiable, Sendable, Hashable {

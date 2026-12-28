@@ -71,6 +71,7 @@ struct UninstallPage: View {
     @Environment(DesktopModel.self) private var model
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
+    @Environment(\.workspace) private var workspace
     @ViewState private var applications: [InstalledApp]?
     @ViewState private var error: String?
     @ViewState private var query = ""
@@ -89,26 +90,28 @@ struct UninstallPage: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            Heading(lang("应用卸载", "Uninstall apps")) {
+        VStack(spacing: 0) {
+            PageToolbar(title: lang("应用卸载", "Uninstall apps"), canRefresh: !appLoading) {
+                Spacer(minLength: 0)
                 ScanScopeToggle(extended: $extended, title: lang("扫描残留", "Scan leftovers"),
                                 detail: lang("默认只检查本机应用本体。开启后会查找其他安装副本和残留，macOS 可能请求访问外接卷或其他应用的数据。",
                                              "By default only the local app bundle is checked. Looking for other copies and leftovers may prompt for access to external volumes or app data."))
                     .disabled(appLoading)
-                SearchField(lang("搜索应用", "Search applications"), query: $query, id: "app.search")
-                    .frame(maxWidth: 330)
+                let compact = workspace.compact || model.updating
+                SearchField(lang("搜索应用", "Search applications"), query: $query, id: "app.search", compact: compact)
+                    .frame(width: compact ? 34 : min(248, workspace.width * 0.28))
                     .disabled(appLoading)
             }
             if let error {
                 Placeholder(title: lang("无法列出应用", "Cannot list applications"), symbol: "exclamationmark.triangle",
-                            detail: error, retry: model.reload).panelCard()
+                            detail: error, retry: model.reload)
             } else if let apps = applications {
                 GeometryReader { proxy in
-                    HStack(spacing: 14) {
+                    HStack(spacing: 0) {
                         list(filtered)
-                            .frame(width: max(321, (proxy.size.width - 14) * 0.44))
-                            .panelCard()
+                            .frame(width: max(275, proxy.size.width * 0.35))
                             .disabled(appLoading)
+                        Rule(vertical: true).padding(.bottom, 12)
                         Group {
                             if let selected {
                                 UninstallDetail(app: selected, extended: extended, planning: $appLoading) { self.selected = nil }
@@ -120,11 +123,10 @@ struct UninstallPage: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .panelCard()
                     }
                 }
             } else {
-                Placeholder(title: lang("正在查找应用", "Finding applications")).panelCard()
+                Placeholder(title: lang("正在查找应用", "Finding applications"))
             }
         }
         .task(id: [model.refresh, extended ? 1 : 0]) {
@@ -150,7 +152,7 @@ struct UninstallPage: View {
     private func list(_ apps: [InstalledApp]) -> some View {
         VStack(spacing: 8) {
             HStack {
-                Text(lang("全部应用", "Applications")).font(.system(size: 18, weight: .semibold))
+                Text(extended ? lang("全部应用", "All apps") : lang("本机应用", "Local apps")).font(.system(size: 18, weight: .semibold))
                 Text(String(apps.count)).foregroundStyle(colors.secondary)
                 Spacer(minLength: 2)
                 Picker(lang("排序", "Sort"), selection: $sort) {
@@ -172,18 +174,19 @@ struct UninstallPage: View {
                             let active = selected?.id == app.id
                             Button { selected = app } label: {
                                 HStack(spacing: 10) {
-                                    AppIcon(app: app).frame(width: 32, height: 32)
-                                    Text(app.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                    AppIcon(app: app).frame(width: 42, height: 42)
+                                    Text(app.name).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 0)
                                     Text(Metric.size(app.size)).font(.system(size: 13)).fixedSize()
                                         .foregroundStyle(colors.secondary)
-                                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(colors.secondary)
                                 }
                                 .padding(.horizontal, 11)
-                                .frame(height: 52)
+                                .frame(height: 54)
                             }
                             .buttonStyle(HoverStyle(selected: active))
+                            .overlay(alignment: .bottom) {
+                                if !active { Rule().padding(.horizontal, 10) }
+                            }
                             .help(app.path)
                             .accessibilityIdentifier("app.row." + app.id)
                             .accessibilityAddTraits(active ? .isSelected : [])
@@ -192,12 +195,11 @@ struct UninstallPage: View {
                 }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 11).padding(.bottom, 10)
     }
 }
 
 private struct AppIcon: View {
-    @Environment(\.palette) private var colors
     let app: InstalledApp
     @ViewState private var icon: NSImage?
     private static let cache: NSCache<NSString, NSImage> = {
@@ -209,11 +211,7 @@ private struct AppIcon: View {
     var body: some View {
         Group {
             if let icon { Image(nsImage: icon).resizable() }
-            else {
-                Image(systemName: "app.dashed").resizable().scaledToFit()
-                    .foregroundStyle(colors.secondary)
-                    .padding(4)
-            }
+            else { InitialIcon(name: app.name) }
         }
         .accessibilityHidden(true)
         .task(id: app.id) {
@@ -250,18 +248,17 @@ private struct UninstallDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 15) {
-                AppIcon(app: app).frame(width: 60, height: 60)
+                AppIcon(app: app).frame(width: 85, height: 85)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(app.name).font(.system(size: 20, weight: .bold)).lineLimit(1)
+                    Text(app.name).font(.system(size: 24, weight: .bold)).lineLimit(1).truncationMode(.middle)
                     Text([app.version, selection?.preview.source ?? ""].filter { !$0.isEmpty }
                         .joined(separator: "   ·   "))
                         .font(.system(size: 14)).foregroundStyle(colors.secondary).lineLimit(1)
-                    Text(app.path).font(.system(size: 12)).foregroundStyle(colors.secondary)
+                    Text(app.path).font(.system(size: 13)).foregroundStyle(colors.secondary)
                         .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
                 .help(app.path)
             }
-            Rule()
             if let error {
                 PreviewFailure(message: error) { attempt += 1 }
             } else if let selection, let session {
@@ -289,7 +286,7 @@ private struct UninstallDetail: View {
                 Placeholder(title: extended ? lang("正在检查残留文件", "Checking leftovers") : lang("正在核验应用", "Checking application"))
             }
         }
-        .padding(20)
+        .padding(.horizontal, 23).padding(.top, 22).padding(.bottom, 14)
         .task(id: attempt) {
             error = nil
             selection = nil
@@ -397,40 +394,59 @@ private struct ResidualList: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(lang("卸载内容", "Items to remove")).font(.system(size: 17, weight: .semibold))
-            ScrollView {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(lang("应用与残留", "App and leftovers")).font(.system(size: 18, weight: .semibold))
+                // Keep every selectable row in the same slot after a click.
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Image(systemName: "shippingbox").foregroundStyle(colors.blue).frame(width: 24)
-                        Text(lang("应用本体", "Application"))
-                        Spacer()
+                    HStack(spacing: 12) {
                         Toggle(lang("应用本体", "Application"), isOn: .constant(true))
                             .labelsHidden().disabled(true)
+                        Text(lang("应用本体", "Application"))
+                        Spacer()
                         size(selection.preview.app.size)
+                        Color.clear.frame(width: 10)
                     }
-                    .frame(height: 46)
-                    ForEach(ResidualGroup.allCases) { group in
+                    .frame(height: 43)
+                    ForEach([ResidualGroup.cache, .log, .other]) { group in
                         let items = selection.items(group)
                         if !items.isEmpty {
-                            Rule()
+                            Rule().padding(.leading, 28)
                             row(group, items)
                         }
                     }
-                    if let skipped = selection.preview.skipped, !skipped.isEmpty {
-                        Rule()
-                        excludedPaths(skipped)
-                    }
-                    if selection.preview.requiresAdmin {
-                        Text(lang("此应用需要管理员授权，请在终端使用 ma remove。",
-                                  "This app requires authorization. Use ma remove in Terminal."))
-                            .font(.system(size: 13))
-                            .foregroundStyle(colors.secondary).padding(.vertical, 10)
-                    }
                 }
-                .animation(reduceMotion ? nil : DesktopMotion.slide, value: expanded)
-                .animation(reduceMotion ? nil : DesktopMotion.slide, value: showSkipped)
+                .padding(.horizontal, 15)
+                .background(colors.grouped, in: RoundedRectangle(cornerRadius: 11))
+                let sensitive = [ResidualGroup.preferences, .data].filter { !selection.items($0).isEmpty }
+                if !sensitive.isEmpty {
+                    Text(lang("偏好和个人数据", "Preferences and personal data"))
+                        .font(.system(size: 18, weight: .semibold)).padding(.top, 9)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(sensitive) { group in
+                            if group != sensitive.first { Rule().padding(.leading, 28) }
+                            row(group, selection.items(group))
+                        }
+                    }
+                    .padding(.horizontal, 15)
+                    .background(colors.grouped, in: RoundedRectangle(cornerRadius: 11))
+                    Text(lang("只移除勾选项。建议保留个人数据。", "Only checked items will be removed. Consider keeping personal data."))
+                        .font(.system(size: 13)).foregroundStyle(colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let skipped = selection.preview.skipped, !skipped.isEmpty {
+                    excludedPaths(skipped)
+                }
+                if selection.preview.requiresAdmin {
+                    Text(lang("此应用需要管理员授权，请在终端使用 ma remove。",
+                              "This app requires authorization. Use ma remove in Terminal."))
+                        .font(.system(size: 13))
+                        .foregroundStyle(colors.secondary).padding(.vertical, 10)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .animation(reduceMotion ? nil : DesktopMotion.slide, value: expanded)
+            .animation(reduceMotion ? nil : DesktopMotion.slide, value: showSkipped)
         }
     }
 
@@ -473,32 +489,30 @@ private struct ResidualList: View {
         let open = expanded.contains(group)
         let count = items.filter { selection.paths.contains($0.path) }.count
         return VStack(spacing: 6) {
-            HStack {
+            HStack(spacing: 12) {
+                Toggle(group.title(lang), isOn: Binding(
+                    get: { count == items.count }, set: { selection.set(items, $0) }
+                ))
+                .labelsHidden().accessibilityIdentifier("app.kind." + group.id)
                 Button {
                     if open { expanded.remove(group) } else { expanded.insert(group) }
                 } label: {
-                    HStack {
-                        Image(systemName: group.symbol).frame(width: 24)
-                            .foregroundStyle(group == .log || group == .data ? colors.orange : colors.violet)
+                    HStack(spacing: 12) {
                         Text(group.title(lang))
-                        Image(systemName: open ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 11, weight: .medium)).foregroundStyle(colors.secondary)
                         if items.count > 1 {
                             Text("\(count)/\(items.count)").font(.system(size: 12)).foregroundStyle(colors.secondary)
                         }
                         Spacer(minLength: 0)
+                        size(Metric.sum(items.map(\.size)))
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 11, weight: .medium)).frame(width: 10).foregroundStyle(colors.secondary)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("app.expand." + group.id)
-                Toggle(group.title(lang), isOn: Binding(
-                    get: { count == items.count }, set: { selection.set(items, $0) }
-                ))
-                .labelsHidden().accessibilityIdentifier("app.kind." + group.id)
-                size(Metric.sum(items.map(\.size)))
             }
-            .frame(height: 46)
+            .frame(height: 43)
             if open {
                 ForEach(items) { item in
                     HStack(alignment: .firstTextBaseline) {

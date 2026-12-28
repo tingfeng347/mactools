@@ -38,7 +38,7 @@ enum Metric {
 // History intentionally retains only chart samples, never the process table.
 struct HistoryPoint {
     let time: TimeInterval
-    let cpu, memory, gpu, download, upload: Double?
+    let cpu, memory, gpu, download, upload, diskRead, diskWrite: Double?
 
     init(_ snapshot: MonitorSnapshot, now: TimeInterval) {
         time = now
@@ -47,6 +47,8 @@ struct HistoryPoint {
         gpu = snapshot.gpu
         download = snapshot.download
         upload = snapshot.upload
+        diskRead = snapshot.diskRead
+        diskWrite = snapshot.diskWrite
     }
 }
 
@@ -119,6 +121,12 @@ final class MonitorModel {
 }
 
 extension Array where Element == HistoryPoint {
+    func windowLabel(_ lang: Language) -> String {
+        let duration = visibleSeconds
+        if duration < 2 { return lang("实时", "Live") }
+        return lang("最近 \(duration) 秒", "Last \(duration) seconds")
+    }
+
     var visibleSeconds: Int {
         guard let first, let last else { return 60 }
         return Swift.min(60, Swift.max(1, Int((last.time - first.time).rounded())))
@@ -132,6 +140,7 @@ struct Trend: View {
     let color: Color
     var grid = false
     var percentage = true
+    var maximum: Double?
 
     var body: some View {
         Canvas { context, size in
@@ -139,19 +148,19 @@ struct Trend: View {
             let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 4, dy: 4)
             if grid {
                 var guides = Path()
-                for index in 1...3 {
+                for index in 0...4 {
                     let y = bounds.minY + bounds.height * CGFloat(index) / 4
                     guides.move(to: CGPoint(x: 0, y: y))
                     guides.addLine(to: CGPoint(x: size.width, y: y))
                 }
                 context.stroke(guides, with: .color(colors.divider),
-                               style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                               style: StrokeStyle(lineWidth: 0.6))
             }
             guard let end = samples.last?.time else { return }
             let duration = max(0.001, end - (samples.first?.time ?? end))
             let values = samples.compactMap { $0[keyPath: metric] }.filter(\.isFinite)
             guard let peak = values.max() else { return }
-            let ceiling = percentage ? 100 : max(1, peak * 1.15)
+            let ceiling = maximum ?? (percentage ? 100 : max(1, peak * 1.15))
             var segment = [CGPoint]()
             for sample in samples {
                 if let value = sample[keyPath: metric], value.isFinite {
@@ -173,13 +182,7 @@ struct Trend: View {
         guard let first = points.first, let last = points.last else { return }
         var line = Path()
         line.move(to: first)
-        var previous = first
-        for point in points.dropFirst() {
-            let offset = (point.x - previous.x) / 3
-            line.addCurve(to: point, control1: CGPoint(x: previous.x + offset, y: previous.y),
-                          control2: CGPoint(x: point.x - offset, y: point.y))
-            previous = point
-        }
+        for point in points.dropFirst() { line.addLine(to: point) }
         var region = line
         region.addLine(to: CGPoint(x: last.x, y: bounds.maxY))
         region.addLine(to: CGPoint(x: first.x, y: bounds.maxY))
@@ -188,7 +191,7 @@ struct Trend: View {
             Gradient(colors: [color.opacity(0.23), color.opacity(0)]),
             startPoint: CGPoint(x: 0, y: points.map(\.y).min() ?? 0),
             endPoint: CGPoint(x: 0, y: bounds.maxY)))
-        context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: grid ? 2 : 1.6, lineCap: .round))
+        context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: grid ? 1.5 : 1.3, lineCap: .round))
         if tip || points.count == 1 {
             let radius: CGFloat = grid ? 3.6 : 2.5
             context.fill(Path(ellipseIn: CGRect(x: last.x - radius, y: last.y - radius,

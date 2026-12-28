@@ -5,54 +5,69 @@ import SwiftUI
 struct Palette {
     let dark: Bool
     let highContrast: Bool
-    var strongInk = false
+    var surfaceProgress: Double?
+    private var strongInk: Bool { surfaceProgress.map { (0.25...0.82).contains($0) } ?? false }
 
     private func gray(_ light: Double, _ dark: Double) -> Color {
         Color(white: self.dark ? dark : light)
     }
 
-    var background: Color { gray(0.951, 0.079) }
+    private func surface(_ light: UInt32, _ dark: UInt32) -> Color {
+        guard let progress = surfaceProgress, progress > 0, progress < 1 else {
+            return Color(rgb: self.dark ? dark : light)
+        }
+        func channel(_ shift: Int) -> Double {
+            let start = Double((light >> shift) & 255)
+            let end = Double((dark >> shift) & 255)
+            return (start + progress * (end - start)) / 255
+        }
+        return Color(red: channel(16), green: channel(8), blue: channel(0))
+    }
+
+    var background: Color { surface(0xFBFBFA, 0x19191B) }
+    var sidebar: Color { surface(0xF6F6F6, 0x272729) }
+    var navText: Color { Color(rgb: dark ? 0x93CFFF : 0x225BAB) }
+    var viewed: Color { Color(rgb: dark ? 0x36363B : 0xECEEF2) }
+    var checked: Color { Color(rgb: dark ? 0x243B55 : 0xEFF3FA) }
+    var checkedHover: Color { Color(rgb: dark ? 0x2C4665 : 0xE4ECF8) }
+    var focus: Color { Color(rgb: dark ? 0x8ABCFF : 0x1765D0) }
+    var grouped: Color { surface(0xF2F3F5, 0x232326) }
+    var segment: Color { gray(0.91, 0.19) }
+    var thumb: Color { gray(1, 0.37) }
     var card: Color { gray(1, 0.136) }
     var text: Color { gray(0.10, 0.98) }
     var secondary: Color { strongInk ? text : highContrast ? gray(0.19, 0.91) : gray(0.35, 0.72) }
     var divider: Color { highContrast ? gray(0.54, 0.61) : gray(0.89, 0.25) }
-    var hover: Color { gray(0.915, 0.178) }
+    var hover: Color { Color(rgb: dark ? 0x2A2B2F : 0xF0F0F1) }
     var highlight: Color { gray(0.91, 0.225) }
-    var selection: Color { dark ? gray(0, 0.205) : card }
-    var blue: Color { dark ? Color(rgb: 0x76ACFF) : Color(rgb: 0x427CE9) }
+    var selection: Color { Color(rgb: dark ? 0x354460 : 0xE6EAF2) }
+    var blue: Color { dark ? Color(rgb: 0x76ACFF) : Color(rgb: 0x216BD7) }
     var violet: Color { dark ? Color(rgb: 0xCB9BF1) : Color(rgb: 0xA071D1) }
     var orange: Color { dark ? Color(rgb: 0xEEB571) : Color(rgb: 0xEFA05E) }
-    var action: Color { dark ? Color(rgb: 0xA6B5FA) : Color(rgb: 0x485B9B) }
-    var onAction: Color { dark ? Color(rgb: 0x141721) : .white }
+    var action: Color { dark ? Color(rgb: 0x91BFFF) : Color(rgb: 0x2565CE) }
 }
 
 extension EnvironmentValues {
     var palette: Palette {
-        Palette(dark: colorScheme == .dark, highContrast: colorSchemeContrast == .increased, strongInk: strongInk)
+        Palette(dark: colorScheme == .dark, highContrast: colorSchemeContrast == .increased, surfaceProgress: surfaceProgress)
     }
 }
 
-private extension Color {
+extension Color {
     init(rgb: UInt32) {
         self.init(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
                   blue: Double(rgb & 255) / 255)
     }
 }
 
-private enum StrongInk: EnvironmentKey { static let defaultValue = false }
-
-private enum PanelShade: EnvironmentKey {
+private enum SurfaceProgress: EnvironmentKey {
     static let defaultValue: Double? = nil
 }
 
 private extension EnvironmentValues {
-    var strongInk: Bool {
-        get { self[StrongInk.self] }
-        set { self[StrongInk.self] = newValue }
-    }
-    var panelShade: Double? {
-        get { self[PanelShade.self] }
-        set { self[PanelShade.self] = newValue }
+    var surfaceProgress: Double? {
+        get { self[SurfaceProgress.self] }
+        set { self[SurfaceProgress.self] = newValue }
     }
 }
 
@@ -70,49 +85,28 @@ struct ThemeTransition: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let dark = Self.usesLightText(progress)
-        let palette = Palette(dark: dark, highContrast: contrast == .increased)
+        let palette = Palette(dark: dark, highContrast: contrast == .increased, surfaceProgress: progress)
         content
             .foregroundStyle(palette.text)
             .tint(palette.action)
             .environment(\.colorScheme, dark ? .dark : .light)
-            .environment(\.strongInk, (0.25...0.82).contains(progress))
-            .environment(\.panelShade, 1 - 0.864 * progress)
-            .background(Color(white: 0.951 - 0.872 * progress).ignoresSafeArea())
+            .environment(\.surfaceProgress, progress)
+            .background(palette.background.ignoresSafeArea())
             .transaction { transaction in
                 if progress > 0 && progress < 1 { transaction.animation = nil }
             }
     }
 }
 
-private struct Card: ViewModifier {
-    @Environment(\.panelShade) private var shade
-    @Environment(\.palette) var colors
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        content
-            .background(shade.map { Color(white: $0) } ?? colors.card, in: shape)
-            .overlay {
-                if colors.dark || colors.highContrast {
-                    shape.strokeBorder(colors.divider.opacity(colors.highContrast ? 1 : 0.55))
-                        .allowsHitTesting(false)
-                }
-            }
-    }
-}
-
-extension View {
-    func panelCard() -> some View { modifier(Card()) }
-}
-
 struct Rule: View {
     @Environment(\.palette) private var colors
+    @Environment(\.displayScale) private var scale
     var vertical = false
 
     var body: some View {
         Rectangle()
             .fill(colors.divider)
-            .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+            .frame(width: vertical ? 1 / scale : nil, height: vertical ? nil : 1 / scale)
             .accessibilityHidden(true)
     }
 }
@@ -157,8 +151,8 @@ struct PrimaryStyle: ButtonStyle {
             .lineLimit(1)
             .padding(.horizontal, 18)
             .frame(height: 38)
-            .foregroundStyle(colors.onAction)
-            .background(colors.action, in: RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(.white)
+            .background(colors.dark ? Color(rgb: 0x1567D9) : colors.action, in: Capsule())
             .opacity(enabled ? (configuration.isPressed ? 0.72 : 1) : 0.38)
             .contentShape(Rectangle())
     }
@@ -171,7 +165,7 @@ struct HoverStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(selected || configuration.isPressed ? colors.highlight : hovering ? colors.hover : .clear,
+            .background(selected || configuration.isPressed ? colors.viewed : hovering ? colors.hover : .clear,
                         in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
@@ -182,17 +176,33 @@ struct SearchField: View {
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     @FocusState private var focused: Bool
+    @ViewState private var expanded = false
+    let compact: Bool
     let label: String
     let identifier: String
     @Binding var query: String
 
-    init(_ label: String, query: Binding<String>, id: String) {
+    init(_ label: String, query: Binding<String>, id: String, compact: Bool = false) {
+        self.compact = compact
         self.label = label
         identifier = id
         _query = query
     }
 
     var body: some View {
+        if compact {
+            IconButton(label, query.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill") { expanded = true }
+                .accessibilityIdentifier(identifier + ".open")
+                .keyboardShortcut("f", modifiers: .command)
+                .popover(isPresented: $expanded, arrowEdge: .bottom) {
+                    input.frame(width: 265).padding(12).onAppear { focused = true }
+                }
+        } else {
+            input
+        }
+    }
+
+    private var input: some View {
         HStack(spacing: 7) {
             Button { focused = true } label: {
                 Image(systemName: "magnifyingglass").foregroundStyle(colors.secondary)
@@ -217,8 +227,9 @@ struct SearchField: View {
         .font(.system(size: 14))
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(colors.background, in: Capsule())
-        .overlay(Capsule().strokeBorder(focused ? colors.action : colors.divider))
+        .background(colors.sidebar, in: Capsule())
+        .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(focused ? colors.focus : colors.divider, lineWidth: focused ? 2 : 1) }
+        .clipShape(Capsule())
     }
 }
 
@@ -308,5 +319,110 @@ struct ScanScopeToggle: View {
         } message: {
             Text(detail)
         }
+    }
+}
+
+struct Segments<Choice: Hashable>: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let choices: [Choice]
+    @Binding var selection: Choice
+    let label: (Choice) -> String
+    let identifier: (Choice) -> String
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(choices, id: \.self) { choice in
+                Button {
+                    selection = choice
+                } label: {
+                    Text(label(choice))
+                        .font(.system(size: 14, weight: choice == selection ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.86)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(choice == selection ? .isSelected : [])
+                .accessibilityIdentifier(identifier(choice))
+            }
+        }
+        .background {
+            GeometryReader { proxy in
+                let width = proxy.size.width / CGFloat(max(1, choices.count))
+                Capsule()
+                    .fill(colors.thumb)
+                    .overlay { Capsule().strokeBorder(colors.divider, lineWidth: 0.5) }
+                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                    .frame(width: width)
+                    .offset(x: width * CGFloat(choices.firstIndex(of: selection) ?? 0))
+                    .animation(reduceMotion ? nil : DesktopMotion.slide, value: selection)
+            }
+        }
+        .padding(3)
+        .background(colors.segment, in: Capsule())
+    }
+}
+
+struct RowActionStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.palette) private var colors
+    @ViewState private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(colors.action)
+            .padding(.horizontal, 16)
+            .frame(minWidth: 72, minHeight: 28)
+            .background(hovered ? colors.highlight : colors.viewed, in: Capsule())
+            .opacity(enabled ? (configuration.isPressed ? 0.65 : 1) : 0.45)
+            .contentShape(Capsule())
+            .onHover { hovered = $0 }
+    }
+}
+
+struct SelectionBackground: ViewModifier {
+    @Environment(\.controlActiveState) private var active
+    @Environment(\.palette) private var colors
+    @ViewState private var hovering = false
+    let selected: Bool
+
+    private var fill: Color {
+        if selected {
+            if active == .inactive { return colors.viewed }
+            return hovering ? colors.checkedHover : colors.checked
+        }
+        return hovering ? colors.hover : .clear
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background(fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onHover { hovering = $0 }
+    }
+}
+
+// A neutral monogram distinguishes missing local icons without implying
+// that a process belongs to an installed app with a similar name.
+struct InitialIcon: View {
+    @Environment(\.palette) private var colors
+    let name: String
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = min(proxy.size.width, proxy.size.height)
+            let initial = name.first(where: { $0.isLetter || $0.isNumber })
+            RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .fill(colors.secondary.opacity(0.13))
+                .overlay {
+                    Text(initial?.uppercased() ?? "·")
+                        .font(.system(size: size * 0.52, weight: .semibold, design: .rounded))
+                        .foregroundStyle(colors.secondary)
+                }
+        }
+        .accessibilityHidden(true)
     }
 }

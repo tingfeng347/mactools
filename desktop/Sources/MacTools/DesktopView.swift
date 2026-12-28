@@ -17,6 +17,8 @@ final class DesktopModel {
     var terminalError: String?
     var updates: [SoftwareUpdate]?
     var lastCheck: ActionResult?
+    var lastCheckDate: Date?
+    var showSidebar: Bool?
     var scannedSize: Int64?
 
     init(defaults: UserDefaults = .standard, arguments: [String] = CommandLine.arguments) {
@@ -102,27 +104,32 @@ struct DesktopView: View {
     }
 
     private var layout: some View {
-        VStack(spacing: 0) {
-            WindowControls(model: model, darkTarget: scheme == .dark)
-                .disabled(model.applying)
+        GeometryReader { proxy in
+            let shown = model.showSidebar ?? (proxy.size.width >= 960)
+            let width = min(226, max(182, (proxy.size.width * 0.191).rounded()))
             HStack(spacing: 0) {
                 NavigationRail(model: model)
+                    .frame(width: width)
+                    .overlay(alignment: .trailing) { Rule(vertical: true) }
+                    .frame(width: shown ? width : 0, alignment: .leading)
+                    .clipped()
+                    .accessibilityHidden(!shown)
                     .disabled(model.applying)
-                // Swap live views immediately. Animating only the incoming
-                // content never keeps a previous page or its actions alive.
+                // Animate only the incoming page. Do not keep old actions or
+                // background scans alive while switching workspaces.
                 page
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .environment(\.workspace, Workspace(width: proxy.size.width - (shown ? width : 0),
+                                                       sidebar: shown, compact: proxy.size.width < 1010))
                     .keyframeAnimator(initialValue: 0.0, trigger: reduceMotion ? nil : model.page) {
                         [reduceMotion] content, progress in
-                        let amount = reduceMotion ? 0 : progress
-                        content.offset(y: 4 * amount)
+                        content.offset(y: reduceMotion ? 0 : 4 * progress)
                     } keyframes: { _ in
                         MoveKeyframe(1.0)
                         LinearKeyframe(0.0, duration: 0.16, timingCurve: .easeOut)
                     }
-                    .padding(.trailing, 20)
             }
-            .padding(.bottom, 20)
+            .animation(reduceMotion ? nil : DesktopMotion.slide, value: shown)
         }
         .font(.system(size: 15))
         .overlay(alignment: .topTrailing) {
@@ -149,147 +156,187 @@ struct DesktopView: View {
     }
 }
 
+struct Workspace: EnvironmentKey, Sendable {
+    let width: CGFloat
+    let sidebar: Bool
+    let compact: Bool
+    static let defaultValue = Workspace(width: 890, sidebar: true, compact: false)
+}
+
+extension EnvironmentValues {
+    var workspace: Workspace {
+        get { self[Workspace.self] }
+        set { self[Workspace.self] = newValue }
+    }
+}
+
 private struct NavigationRail: View {
     let model: DesktopModel
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
+    @Environment(\.controlActiveState) private var active
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var hovering: Page?
-
-    var body: some View {
-        GeometryReader { proxy in
-            let count = CGFloat(Page.allCases.count)
-            let spacing: CGFloat = 6
-            let height = min(74, max(0, proxy.size.height / count - spacing))
-            let position = CGFloat(Page.allCases.firstIndex(of: model.page) ?? 0)
-            let top = model.page == .settings ? proxy.size.height - height : position * (height + spacing)
-            VStack(spacing: spacing) {
-                ForEach(Array(Page.allCases.enumerated()), id: \.offset) { index, page in
-                    if page == .settings { Spacer(minLength: 0) }
-                    let selected = model.page == page
-                    Button {
-                        model.navigate(to: page)
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: page.symbol)
-                                .font(.system(size: 22, weight: .medium))
-                                .frame(height: 24)
-                            Text(page.title(lang))
-                                .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: height)
-                        .foregroundStyle(selected ? colors.text : colors.secondary)
-                        .background(hovering == page && !selected ? colors.hover : .clear,
-                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .animation(reduceMotion ? nil : DesktopMotion.slide, value: selected)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                    .onHover { hovering = $0 ? page : nil }
-                    .accessibilityIdentifier("nav." + page.id)
-                    .accessibilityLabel(page.title(lang))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .frame(height: proxy.size.height)
-            .background(alignment: .top) {
-                // One persistent shape can change direction without stacking
-                // outgoing highlights, including a jump to the pinned Settings.
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(colors.selection)
-                    .frame(height: height)
-                    .shadow(color: colors.dark ? .clear : .black.opacity(0.05), radius: 3, y: 2)
-                    .offset(y: top)
-                    .animation(reduceMotion ? nil : DesktopMotion.slide, value: model.page)
-                    .allowsHitTesting(false)
-            }
-            .padding(.horizontal, 15)
-        }
-        .frame(width: 111)
-    }
-}
-
-private struct WindowControls: View {
-    let model: DesktopModel
-    @Environment(\.language) private var lang
-    @Environment(\.palette) private var colors
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     @ViewState private var help = false
-    let darkTarget: Bool
-    private let modeWidth: CGFloat = 33
-    private let modeGap: CGFloat = 1
+    @Namespace private var highlight
 
     var body: some View {
-        let refreshable = model.page != .settings
-        HStack(spacing: 10) {
-            Spacer()
-            if let job = model.lastUpdate {
-                UpdateControl(model: model, job: job)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Spacer()
+                more
             }
-            HStack(spacing: modeGap) {
-                mode(.light, symbol: "sun.max", label: lang("浅色", "Light"))
-                mode(.dark, symbol: "moon", label: lang("深色", "Dark"))
-            }
-            .background(alignment: .leading) {
-                Capsule()
-                    .fill(colors.dark ? Color(white: 0.36) : colors.card)
-                    .frame(width: modeWidth)
-                    .offset(x: darkTarget ? modeWidth + modeGap : 0)
-                    .animation(reduceMotion ? nil : DesktopMotion.appearance, value: darkTarget)
-                    .allowsHitTesting(false)
-            }
-            .padding(3)
-            .background(colors.highlight, in: Capsule())
-            if refreshable {
-                IconButton(lang("刷新", "Refresh"), "arrow.clockwise") { model.reload() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .accessibilityIdentifier("toolbar.refresh")
-                    .transition(.opacity)
-            }
-            Menu {
-                Button(lang("外观跟随系统", "Use system appearance")) { model.preferences.appearance = .system }
-                    .accessibilityIdentifier("appearance.system")
-                Button(lang("设置…", "Settings…")) { model.navigate(to: .settings) }
-                Divider()
-                Button(lang("使用指南", "Getting started")) { help = true }
-                Button(lang("关于 MacTools", "About MacTools")) {
-                    NSApplication.shared.orderFrontStandardAboutPanel(nil)
+            .frame(height: 54)
+            ForEach(Array(Page.allCases.enumerated()), id: \.element) { index, page in
+                switch page {
+                case .software:
+                    Text(lang("管理", "Manage"))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(colors.secondary)
+                        .padding(.leading, 12).padding(.top, 19).padding(.bottom, 2)
+                case .tools:
+                    Color.clear.frame(height: 12)
+                case .settings:
+                    Spacer(minLength: 0)
+                default:
+                    EmptyView()
                 }
-            } label: {
-                Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(colors.secondary).frame(width: 32, height: 32)
+                row(page, shortcut: index + 1)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityIdentifier("toolbar.more")
-            .accessibilityLabel(lang("更多选项", "More options"))
         }
-        .animation(reduceMotion ? nil : DesktopMotion.slide, value: refreshable)
-        .padding(.trailing, 20)
-        .frame(height: 65)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 20)
+        .background(colors.sidebar)
         .sheet(isPresented: $help) { GettingStarted() }
     }
 
-    private func mode(_ mode: Appearance, symbol: String, label: String) -> some View {
-        let selected = (mode == .dark) == colors.dark
-        return Button {
-            model.preferences.appearance = mode
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .medium))
-                .frame(width: modeWidth, height: 28)
-                .foregroundStyle(selected ? colors.text : colors.secondary)
+    private func row(_ page: Page, shortcut: Int) -> some View {
+        let selected = model.page == page
+        return HStack(spacing: 0) {
+            Button {
+                model.navigate(to: page)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: page.symbol)
+                        .font(.system(size: 17, weight: .medium)).frame(width: 21)
+                    Text(page.title(lang)).font(.system(size: 15, weight: selected ? .semibold : .medium))
+                        .minimumScaleFactor(0.88)
+                    Spacer(minLength: 0)
+                    if page == .software, let count = model.updates?.count, count > 0 {
+                        Text(String(count)).fontWeight(.semibold).monospacedDigit().foregroundStyle(colors.secondary)
+                    }
+                }
+                .foregroundStyle(selected && active != .inactive ? colors.navText : colors.text)
+                .lineLimit(1)
+                .padding(.leading, 12)
+                .padding(.trailing, page == .settings ? 3 : 12)
+                .frame(height: 36)
                 .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(KeyEquivalent(Character(String(shortcut))), modifiers: .command)
+            .accessibilityIdentifier("nav." + page.id)
+            .accessibilityLabel(page.title(lang))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            if page == .settings {
+                appearance.padding(.trailing, 10)
+            }
+        }
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(active == .inactive ? colors.viewed : colors.selection)
+                    .matchedGeometryEffect(id: "page", in: highlight)
+                    .allowsHitTesting(false)
+            } else if hovering == page {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(colors.hover)
+            }
+        }
+        .onHover { hovering = $0 ? page : nil }
+        .animation(reduceMotion ? nil : DesktopMotion.slide, value: model.page)
+    }
+
+    private var appearance: some View {
+        let target: Appearance = colors.dark ? .light : .dark
+        let label = colors.dark ? lang("切换到浅色", "Switch to Light") : lang("切换到深色", "Switch to Dark")
+        return Button {
+            model.preferences.appearance = target
+        } label: {
+            Image(systemName: "circle.lefthalf.filled")
+                .font(.system(size: 16))
+                .foregroundStyle(colors.secondary)
+                .frame(width: 38, height: 22, alignment: colors.dark ? .leading : .trailing)
+                .padding(.horizontal, 3)
+                .background(colors.background, in: Capsule())
+                .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(colors.divider) }
+                .clipShape(Capsule())
+                .animation(reduceMotion ? nil : DesktopMotion.appearance, value: colors.dark)
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("appearance." + mode.rawValue)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(selected ? .isSelected : [])
         .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("appearance." + target.rawValue)
+    }
+
+    private var more: some View {
+        Menu {
+            Button(lang("隐藏侧栏", "Hide sidebar")) { model.showSidebar = false }
+            Button(lang("外观跟随系统", "Use system appearance")) { model.preferences.appearance = .system }
+                .accessibilityIdentifier("appearance.system")
+            Button(lang("设置…", "Settings…")) { model.navigate(to: .settings) }
+            Divider()
+            Button(lang("使用指南", "Getting started")) { help = true }
+            Button(lang("关于 MacTools", "About MacTools")) {
+                NSApplication.shared.orderFrontStandardAboutPanel(nil)
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.system(size: 16))
+                .foregroundStyle(colors.secondary).frame(width: 28, height: 28)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityIdentifier("toolbar.more")
+        .accessibilityLabel(lang("更多选项", "More options"))
+    }
+}
+
+struct PageToolbar<Controls: View>: View {
+    @Environment(DesktopModel.self) private var model
+    @Environment(\.language) private var lang
+    @Environment(\.workspace) private var workspace
+    let title: String
+    var symbol: String?
+    var refresh = true
+    var canRefresh = true
+    @ViewBuilder var controls: Controls
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if !workspace.sidebar {
+                IconButton(lang("显示侧栏", "Show sidebar"), "sidebar.left") { model.showSidebar = true }
+                    .accessibilityIdentifier("toolbar.sidebar")
+            }
+            if let symbol {
+                Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(.secondary)
+            }
+            Text(title).font(.system(size: 21, weight: .bold))
+                .lineLimit(1).accessibilityAddTraits(.isHeader)
+            controls
+            if let job = model.lastUpdate {
+                UpdateControl(model: model, job: job)
+            }
+            if refresh {
+                IconButton(lang("刷新", "Refresh"), "arrow.clockwise") { model.reload() }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(!canRefresh)
+                    .accessibilityIdentifier("toolbar.refresh")
+            }
+        }
+        .padding(.leading, workspace.sidebar ? 26 : 80)
+        .padding(.trailing, 16)
+        .frame(height: 56)
+        .disabled(model.applying)
     }
 }
 

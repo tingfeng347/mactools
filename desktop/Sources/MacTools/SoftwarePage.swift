@@ -65,70 +65,75 @@ struct SoftwarePage: View {
     @ViewState private var limit = 100
     @ViewState private var onlySelected = false
 
-    private var placeholder: String {
-        switch action {
-        case .update: lang("搜索更新", "Search updates")
-        case .install: lang("搜索可安装的软件，例如 Firefox", "Find packages, e.g. Firefox")
-        case .remove: lang("搜索已安装的软件", "Search installed packages")
-        }
+    @ViewState private var inspected: SoftwareUpdate?
+    @ViewState private var showInspector = false
+    @ViewState private var checkedAt: Date?
+    @Environment(\.workspace) private var workspace
+
+    private var title: String {
+        if onlySelected { return lang("已选软件", "Selected") }
+        if !query.isEmpty { return lang("搜索结果", "Search results") }
+        if action == .install { return lang("可安装软件", "Available packages") }
+        return action.title(lang)
+    }
+
+    private var locked: Bool { filtering || pending != nil || model.busy || checking }
+    private var hasFooter: Bool {
+        pending != nil || model.updating || !selection.ids.isEmpty || action == .remove
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            Heading(lang("软件管理", "Software")) {
-                SearchField(placeholder, query: $query, id: "software.search")
-                    .frame(maxWidth: 350)
+        VStack(spacing: 0) {
+            PageToolbar(title: lang("软件管理", "Software"), canRefresh: !checking && pending == nil) {
+                Spacer(minLength: 0)
+                Segments(choices: PackageAction.allCases, selection: $action,
+                         label: { $0 == .remove ? $0.title(lang) : $0.verb(lang) },
+                         identifier: { "software." + $0.id })
+                    .frame(width: lang == .en ? 264 : 238)
+                    .disabled(pending != nil)
+                Spacer(minLength: 0)
+                let compact = workspace.compact || model.updating
+                SearchField(lang("搜索软件", "Search software"), query: $query, id: "software.search", compact: compact)
+                    .frame(width: compact ? 34 : min(226, workspace.width * 0.235))
                     .disabled(pending != nil || onlySelected)
             }
-            HStack(spacing: 8) {
-                ForEach(PackageAction.allCases) { mode in
-                    Button {
-                        guard action != mode else { return }
-                        action = mode
-                        query = ""
-                        source = ""
-                    } label: {
-                        Label(mode.title(lang), systemImage: mode.symbol)
-                            .font(.system(size: 15, weight: action == mode ? .semibold : .regular))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                            .foregroundStyle(action == mode ? colors.text : colors.secondary)
-                            .background(action == mode ? colors.card : .clear, in: RoundedRectangle(cornerRadius: 11))
-                            .contentShape(Rectangle())
+            if action == .install && !visible.isEmpty && !checking && error == nil {
+                install
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    controls
+                    if let error {
+                        VStack(spacing: 12) {
+                            Placeholder(title: lang("无法获取软件列表", "Cannot load packages"),
+                                        symbol: "exclamationmark.triangle", detail: error, retry: model.reload)
+                            if error.contains("brew.sh") {
+                                Link(lang("了解如何安装 Homebrew", "How to install Homebrew"),
+                                     destination: URL(string: "https://brew.sh/")!)
+                            }
+                        }
+                        .padding(.bottom, 20)
+                    } else if checking {
+                        Placeholder(title: lang("正在读取 Homebrew 软件列表", "Loading Homebrew packages"))
+                    } else if visible.isEmpty {
+                        empty
+                    } else {
+                        results
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(action == mode ? .isSelected : [])
-                    .accessibilityIdentifier("software." + mode.id)
                 }
+                .padding(.horizontal, 20)
             }
-            .animation(reduceMotion ? nil : DesktopMotion.slide, value: action)
-            .padding(4)
-            .background(colors.highlight, in: RoundedRectangle(cornerRadius: 15))
-            .disabled(pending != nil)
-            VStack(spacing: 10) {
-                controls
-                Rule()
-                if let error {
-                    Placeholder(title: lang("无法获取软件列表", "Cannot load packages"),
-                                symbol: "exclamationmark.triangle", detail: error, retry: model.reload)
-                    if error.contains("brew.sh") {
-                        Link(lang("了解如何安装 Homebrew", "How to install Homebrew"),
-                             destination: URL(string: "https://brew.sh/")!)
-                    }
-                } else if checking {
-                    Placeholder(title: lang("正在读取 Homebrew 软件列表", "Loading Homebrew packages"))
-                } else if visible.isEmpty {
-                    let upToDate = action == .update && selection.rows.isEmpty
-                    Placeholder(title: upToDate ? lang("Homebrew 暂无可用更新", "No Homebrew updates available")
-                                : lang("没有找到匹配的软件", "No matching packages"),
-                                symbol: upToDate ? "checkmark.circle" : "magnifyingglass")
-                } else {
-                    results
-                }
-                Rule()
-                footer
+            if hasFooter {
+                Rule().padding(.horizontal, 18)
+                footer.padding(.horizontal, 24)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
             }
-            .padding(.horizontal, 20).padding(.vertical, 15)
-            .panelCard()
+        }
+        .animation(reduceMotion ? nil : DesktopMotion.slide, value: hasFooter)
+        .onChange(of: action) {
+            query = ""
+            source = ""
+            inspected = nil
+            showInspector = false
         }
         .task(id: "\(action.id)-\(model.refresh)-\(model.updateRevision)") { await load() }
         .onChange(of: model.updating) {
@@ -159,111 +164,227 @@ struct SoftwarePage: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 14) {
-            Text(onlySelected ? lang("已选软件", "Selected") : lang("软件包", "Packages")).font(.system(size: 18, weight: .semibold))
-            if !checking && error == nil { Text("\(visible.count)").foregroundStyle(colors.secondary) }
-            Spacer()
-            ForEach(["", "cask", "formula"], id: \.self) { value in
-                let title = value.isEmpty ? lang("全部", "All") :
-                    value == "cask" ? lang("应用", "Apps") : lang("命令行工具", "CLI tools")
-                Button { source = value } label: {
-                    Text(title).font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(source == value ? colors.text : colors.secondary)
-                        .padding(.horizontal, 10).frame(height: 28)
-                        .background(source == value ? colors.highlight : .clear, in: Capsule())
+        HStack(spacing: 11) {
+            Text(title).font(.system(size: 19, weight: .bold)).accessibilityAddTraits(.isHeader)
+                .lineLimit(1).minimumScaleFactor(0.85)
+            if !checking && error == nil {
+                Text(String(visible.count)).font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(colors.secondary)
+                if action == .update, !onlySelected, let checkedAt {
+                    TimelineView(.periodic(from: checkedAt, by: 60)) { clock in
+                        let elapsed = Int(max(0, clock.date.timeIntervalSince(checkedAt)) / 60)
+                        Text(elapsed == 0 ? lang("刚刚检查", "Just checked") :
+                                lang("\(elapsed) 分钟前检查", "Checked \(elapsed)m ago"))
+                            .font(.system(size: 13)).foregroundStyle(colors.secondary)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(source == value ? .isSelected : [])
-                .disabled(onlySelected)
+            }
+            Spacer(minLength: 0)
+            if !onlySelected {
+                sourceMenu
+                if action == .update && !model.updating {
+                    let all = !visible.isEmpty && visible.allSatisfy { selection.ids.contains($0.id) }
+                    let filtered = !query.isEmpty || !source.isEmpty
+                    Button(all ? (filtered ? lang("取消全选结果", "Deselect results") : lang("取消全选", "Deselect all"))
+                           : (filtered ? lang("全选结果", "Select results") : lang("全选", "Select all"))) {
+                        selection.toggle(visible)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(colors.action).fontWeight(.medium)
+                    .disabled(visible.isEmpty || locked)
+                    .accessibilityIdentifier("software.all")
+                }
+            }
+        }
+        .lineLimit(1).padding(.horizontal, 6)
+        .frame(height: 46).disabled(pending != nil)
+    }
+
+    private var sourceMenu: some View {
+        Menu {
+            ForEach(["", "cask", "formula"], id: \.self) { value in
+                let label = value.isEmpty ? lang("全部", "All") : sourceLabel(value)
+                Button { source = value } label: {
+                    if value == source { Label(label, systemImage: "checkmark") }
+                    else { Text(label) }
+                }
                 .accessibilityIdentifier("software.filter." + value)
             }
-            Button(action: model.reload) {
-                Label(action == .update ? lang("检查更新", "Check for updates") : lang("刷新", "Refresh"),
-                      systemImage: "arrow.clockwise")
+        } label: {
+            if !source.isEmpty {
+                Text(sourceLabel(source)).font(.callout).foregroundStyle(colors.action)
+            } else {
+                Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(colors.secondary)
             }
-            .buttonStyle(.borderless).disabled(checking)
-            .accessibilityIdentifier("software.check")
         }
-        .frame(height: 34).disabled(pending != nil)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .accessibilityIdentifier("software.filter")
+        .accessibilityLabel(lang("按类型筛选", "Filter by type"))
+    }
+
+    private func sourceLabel(_ value: String) -> String {
+        value == "cask" ? lang("应用", "Apps") : lang("命令行工具", "CLI tools")
+    }
+
+    private var empty: some View {
+        let matches = !query.isEmpty || !source.isEmpty
+        return VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: matches ? "magnifyingglass" : "checkmark.circle")
+                .font(.system(size: 32)).foregroundStyle(colors.secondary)
+            Text(matches ? lang("没有找到匹配的软件", "No matching packages") :
+                    action == .update ? lang("Homebrew 暂无可用更新", "No Homebrew updates available") :
+                    lang("此列表中暂无软件", "No packages here")).font(.headline)
+            if matches {
+                Button(lang("清除筛选", "Clear filters")) { query = ""; source = "" }
+            } else if action == .update {
+                Button(lang("重新检查", "Check again")) { model.reload() }
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var results: some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(visible.prefix(action == .install ? limit : visible.count)) { row in
-                    let selected = selection.ids.contains(row.id)
-                    Button { selection.toggle([row]) } label: {
-                        HStack(spacing: 13) {
-                            Image(systemName: selected ? "checkmark.square.fill" : "square")
-                                .foregroundStyle(selected ? colors.blue : colors.secondary)
-                                .font(.system(size: 17))
-                            PackageLabel(row: row, action: action)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(["cask", "formula"], id: \.self) { kind in
+                    let group = visible.filter { $0.source == kind }
+                    if !group.isEmpty {
+                        Text(sourceLabel(kind))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(colors.secondary)
+                            .accessibilityAddTraits(.isHeader)
+                            .padding(.leading, 6).frame(height: 32)
+                        ForEach(group) { row in
+                            PackageRow(row: row, action: action, selected: selection.ids.contains(row.id)) {
+                                selection.toggle([row])
+                            } single: {
+                                prepare([row])
+                            }
                         }
-                        .lineLimit(1).frame(height: 60).padding(.horizontal, 10)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(HoverStyle(selected: selected))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
-                    .accessibilityIdentifier("software.row." + row.id)
-                    .help(row.name)
-                    Rule().padding(.leading, 86)
-                }
-                if action == .install && visible.count > limit {
-                    Button(lang("显示更多", "Show more")) { limit += 100 }
-                        .buttonStyle(.borderless).padding(10)
                 }
             }
+            .padding(.bottom, 12)
         }
         .id(filterID)
-        .disabled(filtering || pending != nil || model.updating)
+        .disabled(locked)
+    }
+
+    private var install: some View {
+        let compact = workspace.compact
+        let showingDetail = inspected != nil && (!compact || showInspector)
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                controls
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visible.prefix(limit)) { row in
+                            let selected = selection.ids.contains(row.id)
+                            let viewing = inspected?.id == row.id
+                            Button {
+                                inspected = row
+                                showInspector = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    PackageLabel(row: row, action: .install)
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.action)
+                                            .accessibilityLabel(lang("已加入清单", "Added to selection"))
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .padding(.horizontal, 10)
+                                .frame(height: 62)
+                            }
+                            .buttonStyle(HoverStyle(selected: viewing))
+                            .accessibilityIdentifier("software.row." + row.id)
+                            .accessibilityAddTraits(viewing ? .isSelected : [])
+                            if !viewing { Rule().padding(.leading, 63) }
+                        }
+                        if visible.count > limit {
+                            Button(lang("显示更多", "Show more")) { limit += 100 }
+                                .buttonStyle(.borderless).padding(10)
+                        }
+                    }
+                }
+                .id(filterID)
+                .disabled(filtering || pending != nil)
+            }
+            .padding(.leading, 18).padding(.trailing, 12)
+            .frame(width: compact ? workspace.width : max(294, workspace.width * 0.38))
+            .frame(width: compact && showingDetail ? 0 : nil, alignment: .leading)
+            .clipped()
+            .allowsHitTesting(!(compact && showingDetail))
+            .accessibilityHidden(compact && showingDetail)
+            if !compact { Rule(vertical: true).padding(.bottom, 12) }
+            if showingDetail, let row = inspected {
+                InstallInspector(row: row, added: selection.ids.contains(row.id),
+                                 compact: compact, locked: locked) {
+                    showInspector = false
+                } single: {
+                    prepare([row])
+                } add: {
+                    selection.toggle([row])
+                }
+                .id(row.id)
+            } else if !compact {
+                Placeholder(title: lang("选择软件查看详情", "Select a package to view details"),
+                            symbol: "cube")
+            }
+        }
     }
 
     private var footer: some View {
-        let all = action == .update && !visible.isEmpty && visible.allSatisfy { selection.ids.contains($0.id) }
-        return HStack(spacing: 14) {
-            if action == .update && !onlySelected && !model.updating {
-                Button(all ? lang("取消全选", "Deselect results") : lang("全选结果", "Select results")) {
-                    selection.toggle(visible)
-                }
-                .disabled(visible.isEmpty || filtering || pending != nil)
-                .accessibilityIdentifier("software.all")
-            }
+        HStack(spacing: 16) {
             if model.updating, let job = model.lastUpdate {
                 Text(verbatim: job.updateNames).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(colors.secondary).help(job.updateNames)
-            } else {
-                Text(lang("已选 \(selection.ids.count) 项", "\(selection.ids.count) selected")).foregroundStyle(colors.secondary)
-            }
-            if !selection.ids.isEmpty {
-                Button(onlySelected ? lang("返回列表", "Back to list") : lang("只看已选", "Show selected")) {
-                    onlySelected.toggle()
-                }
-                .accessibilityIdentifier("software.selected")
-                .disabled(pending != nil)
-                Button(lang("清空", "Clear")) { selection.clear() }.disabled(pending != nil)
-            }
-            Spacer()
-            if action == .remove && selection.ids.isEmpty && pending == nil {
-                Button(lang("管理其他应用", "Manage other apps")) { model.navigate(to: .uninstall) }
-            } else if !model.updating && selection.ids.isEmpty && pending == nil && !checking && error == nil && !visible.isEmpty {
-                Text(action == .install ? lang("搜索后勾选想安装的软件", "Search and select packages")
-                     : lang("点击软件行即可勾选", "Click a row to select it"))
-                    .font(.callout).foregroundStyle(colors.secondary).lineLimit(1)
-            }
-            if model.updating {
+                Spacer()
                 Button(lang("查看进度", "View progress")) { model.showUpdateDetails = true }
+                    .foregroundStyle(colors.action)
                     .accessibilityIdentifier("software.progress")
             } else if pending != nil {
                 ProgressView().controlSize(.small)
+                Text(lang("正在核对软件清单…", "Checking packages…"))
+                Spacer()
                 Button(lang("取消", "Cancel"), action: cancel)
-            } else {
-                Button(lang(action.verb(lang) + "所选", action.verb(lang) + " selected"), action: prepare)
-                    .buttonStyle(PrimaryStyle())
-                    .disabled(selection.ids.isEmpty || checking || filtering)
-                    .accessibilityIdentifier("software.review")
+            } else if !selection.ids.isEmpty {
+                HStack(spacing: -6) {
+                    ForEach(selection.chosen.prefix(3)) { row in
+                        PackageIcon(row: row).frame(width: 31, height: 31)
+                    }
+                }
+                Text(lang("已选 \(selection.ids.count) 项", "\(selection.ids.count) selected")).fontWeight(.medium)
+                Button(onlySelected ? lang("返回列表", "Back to list") : lang("查看已选", "Show selected")) {
+                    onlySelected.toggle()
+                }
+                .foregroundStyle(colors.action)
+                .accessibilityIdentifier("software.selected")
+                Button(lang("清空", "Clear")) { selection.clear() }.foregroundStyle(colors.secondary)
+                Spacer(minLength: 2)
+                Button { prepare(selection.chosen) } label: {
+                    Label(lang(action.verb(lang) + "所选", action.verb(lang) + " selected"),
+                          systemImage: action == .remove ? "trash" : "arrow.down.to.line")
+                }
+                .buttonStyle(PrimaryStyle())
+                .disabled(locked)
+                .accessibilityIdentifier("software.review")
+            } else if action == .remove {
+                Button(lang("管理其他应用", "Manage other apps")) { model.navigate(to: .uninstall) }
+                Spacer()
             }
         }
-        .buttonStyle(.borderless).frame(height: 39)
+        .buttonStyle(.borderless).lineLimit(1).frame(height: 64)
+    }
+
+    private func display(_ items: [SoftwareUpdate]) {
+        visible = items
+        if action == .install {
+            if let inspected, items.contains(inspected) { return }
+            showInspector = false
+            inspected = query.isEmpty && !onlySelected ? nil : items.first
+        }
     }
 
     private func requestFilter() {
@@ -274,7 +395,7 @@ struct SoftwarePage: View {
 
     private func filter() async {
         if onlySelected {
-            visible = selection.chosen
+            display(selection.chosen)
             filtering = false
             return
         }
@@ -290,7 +411,7 @@ struct SoftwarePage: View {
             items.filter { (scope.isEmpty || $0.source == scope) && (term.isEmpty || $0.searchKey.contains(term)) }
         }.value
         guard !Task.isCancelled, current == filterID else { return }
-        visible = found
+        display(found)
         filtering = false
     }
 
@@ -299,6 +420,9 @@ struct SoftwarePage: View {
         onlySelected = false
         selection = PackageSelection(rows: [])
         visible = []
+        inspected = nil
+        showInspector = false
+        checkedAt = nil
         filterID &+= 1
         checking = true
         error = nil
@@ -308,11 +432,11 @@ struct SoftwarePage: View {
             let args = action == .update ? ["updates"] : ["packages-list", action.id]
             let rows = try await bridge.request(args, as: [SoftwareUpdate].self)
             guard !Task.isCancelled else { return }
-            if action == .update { model.updates = rows }
+            if action == .update { model.updates = rows; checkedAt = Date() }
             selection = PackageSelection(rows: rows)
             if query.isEmpty && source.isEmpty {
                 filterID &+= 1
-                visible = rows
+                display(rows)
                 filtering = false
             } else {
                 requestFilter()
@@ -330,16 +454,16 @@ struct SoftwarePage: View {
         pending = nil
     }
 
-    private func prepare() {
-        let items = selection.chosen
-        guard !model.busy, !items.isEmpty, pending == nil else { return }
+    private func prepare(_ items: [SoftwareUpdate]) {
+        guard !locked, review == nil, !items.isEmpty else { return }
+        let mode = action
         let bridge = Bridge(language: lang.rawValue)
         pending = bridge
         Task {
             do {
-                let plan = try await bridge.reviewPackages(action, items: items)
+                let plan = try await bridge.reviewPackages(mode, items: items)
                 guard bridge === pending else { return }
-                review = ReviewSession(.packages(action, items.count), plan: plan, owner: bridge)
+                review = ReviewSession(.packages(mode, items.count), plan: plan, owner: bridge)
             } catch {
                 guard bridge === pending else { return }
                 bridge.cancel()
@@ -357,16 +481,19 @@ struct PackageIcon: View {
 
     private var badge: (String, Color) {
         let token = row.name.split(separator: "/").last.map(String.init) ?? row.name
-        switch token {
+        switch token.lowercased() {
         case "git", "gh", "git-lfs": return ("point.3.connected.trianglepath.dotted", colors.orange)
+        case "obsidian": return ("doc.text", colors.violet)
         case "ffmpeg", "mpv", "vlc", "iina": return ("film", colors.violet)
+        case "firefox@developer-edition": return ("curlybraces", colors.violet)
+        case "firefox@nightly": return ("moon.stars", colors.blue)
         case "curl", "wget", "firefox", "google-chrome": return ("globe", colors.blue)
         case "bat", "ripgrep", "jq": return ("doc.text", colors.orange)
         case "cmake", "gcc", "make", "buildkit": return ("hammer.fill", colors.violet)
         case "fastfetch", "htop", "btop": return ("gauge.with.dots.needle.50percent", colors.blue)
         case "fish", "zsh", "bash": return ("terminal", colors.violet)
         case "docker", "podman": return ("shippingbox.fill", colors.blue)
-        default: return (row.source == "cask" ? "app.fill" : "chevron.left.forwardslash.chevron.right",
+        default: return (row.source == "cask" ? "square.grid.2x2" : "chevron.left.forwardslash.chevron.right",
                          [colors.blue, colors.violet, colors.orange][token.utf8.reduce(0) { ($0 + Int($1)) % 3 }])
         }
     }
@@ -377,8 +504,15 @@ struct PackageIcon: View {
                 Image(nsImage: image).resizable().scaledToFit()
             } else {
                 let (symbol, color) = badge
-                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(color.opacity(0.15))
-                    .overlay { Image(systemName: symbol).foregroundStyle(color).font(.system(size: 18, weight: .medium)) }
+                GeometryReader { proxy in
+                    let size = min(proxy.size.width, proxy.size.height)
+                    RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                        .fill(color.gradient)
+                        .overlay {
+                            Image(systemName: symbol).foregroundStyle(.white)
+                                .font(.system(size: size * 0.49, weight: .medium))
+                        }
+                }
             }
         }
         .accessibilityHidden(true)
@@ -392,31 +526,192 @@ struct PackageIcon: View {
     }
 }
 
+private struct PackageRow: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.language) private var lang
+    let row: SoftwareUpdate
+    let action: PackageAction
+    let selected: Bool
+    let toggle: () -> Void
+    let single: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: toggle) {
+                HStack(spacing: 20) {
+                    Image(systemName: selected ? "checkmark.square.fill" : "square")
+                        .foregroundStyle(selected ? colors.action : colors.secondary.opacity(0.75))
+                        .font(.system(size: 18)).frame(width: 18)
+                    PackageLabel(row: row, action: action)
+                }
+                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("software.row." + row.id)
+            if action == .update {
+                Button(action.verb(lang), action: single)
+                    .buttonStyle(RowActionStyle())
+                    .accessibilityLabel(lang("仅更新 ", "Update only ") + row.name)
+                    .accessibilityIdentifier("software.single." + row.id)
+            }
+        }
+        .padding(.leading, 18).padding(.trailing, 14)
+        .modifier(SelectionBackground(selected: selected))
+        .overlay(alignment: .bottom) {
+            if !selected { Rule().padding(.leading, 112).padding(.trailing, 10) }
+        }
+    }
+}
+
 struct PackageLabel: View {
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     let row: SoftwareUpdate
     let action: PackageAction
+    var reviewing = false
+
+    private var subtitle: String {
+        let kind = row.source == "cask" ? lang("应用", "App") : lang("命令行工具", "CLI tool")
+        switch action {
+        case .install: return kind
+        case .remove: return (reviewing ? kind + " · " : "") + row.current
+        case .update: return (reviewing ? kind + " · " : "") + row.current + " → " + row.target
+        }
+    }
+
+    private var displayName: String {
+        guard !reviewing, let path = row.appPath else { return row.name }
+        return URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
 
     var body: some View {
-        HStack(spacing: 13) {
-            PackageIcon(row: row).frame(width: 34, height: 34)
+        HStack(spacing: 14) {
+            PackageIcon(row: row).frame(width: 42, height: 42)
             VStack(alignment: .leading, spacing: 3) {
-                Text(row.name).fontWeight(.medium).truncationMode(.middle)
-                Text(row.source == "cask" ? lang("应用", "App")
-                     : lang("命令行工具", "CLI tool"))
-                    .font(.system(size: 12)).foregroundStyle(colors.secondary)
+                Text(verbatim: displayName).font(.system(size: 16, weight: .semibold)).truncationMode(.middle)
+                Text(verbatim: subtitle).font(.system(size: 13.5)).foregroundStyle(colors.secondary)
+                    .truncationMode(.middle)
             }
-            Spacer()
-            if action != .install {
-                Text(row.current).foregroundStyle(colors.secondary)
-                if action == .update {
-                    Image(systemName: "arrow.right").foregroundStyle(colors.secondary)
-                    Text(row.target).fontWeight(.medium)
-                }
-            }
+            Spacer(minLength: 0)
         }
         .lineLimit(1)
-        .help([row.name, row.current, row.target].filter { $0 != "-" }.joined(separator: "  "))
+        .help(row.name + "  ·  " + subtitle)
+    }
+}
+
+private struct InstallInspector: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.language) private var lang
+    let row: SoftwareUpdate
+    let added: Bool
+    let compact: Bool
+    let locked: Bool
+    let back: () -> Void
+    let single: () -> Void
+    let add: () -> Void
+    @ViewState private var info: PackageInfo?
+    @ViewState private var error: String?
+    @ViewState private var retry = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if compact {
+                Button(action: back) {
+                    Label(lang("返回结果", "Back to results"), systemImage: "chevron.left")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("software.back")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    HStack(spacing: 18) {
+                        PackageIcon(row: row).frame(width: 90, height: 90)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(verbatim: info.flatMap { $0.title.isEmpty ? nil : $0.title } ?? row.name)
+                                .font(.system(size: 25, weight: .bold)).lineLimit(2).truncationMode(.middle)
+                            Text(verbatim: row.source + " · " + row.name)
+                                .foregroundStyle(colors.secondary).lineLimit(2).textSelection(.enabled)
+                            HStack(spacing: 14) {
+                                Button(lang("安装", "Install"), action: single)
+                                    .buttonStyle(PrimaryStyle())
+                                    .accessibilityIdentifier("software.single." + row.id)
+                                Button(added ? lang("移出清单", "Remove from list") : lang("加入清单", "Add to list"), action: add)
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(colors.action)
+                                    .accessibilityIdentifier("software.add." + row.id)
+                            }
+                            .disabled(locked)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Rule()
+                    if let info, !info.description.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(lang("简介", "About")).font(.system(size: 18, weight: .semibold))
+                            Text(verbatim: info.description).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    VStack(spacing: 0) {
+                        if let info, !info.version.isEmpty {
+                            detail(lang("版本", "Version"), info.version)
+                            Rule()
+                        }
+                        detail(lang("类型", "Type"), row.source == "cask" ? lang("应用", "App") : lang("命令行工具", "CLI tool"))
+                        Rule()
+                        detail(lang("来源", "Source"), "Homebrew")
+                    }
+                    .padding(.horizontal, 16)
+                    .background(colors.grouped, in: RoundedRectangle(cornerRadius: 10))
+                    if let url = info?.website {
+                        Link(destination: url) {
+                            Label(lang("访问官网 ↗", "Visit website ↗"), systemImage: "globe")
+                        }
+                        .foregroundStyle(colors.action).help(url.absoluteString)
+                    }
+                    if let error {
+                        HStack {
+                            Text(lang("无法读取更多详情", "Additional details unavailable"))
+                                .foregroundStyle(colors.secondary).help(error)
+                            Button(lang("重试", "Retry")) { retry += 1 }
+                        }
+                    } else if info == nil {
+                        ProgressView(lang("正在读取详情", "Loading details")).controlSize(.small)
+                    }
+                }
+                .padding(.top, 14).padding(.bottom, 10)
+            }
+            .accessibilityIdentifier("software.detail." + row.id)
+            Label(lang("安装前会再次确认", "Review before installing"), systemImage: "checkmark.shield")
+                .font(.callout).foregroundStyle(colors.secondary)
+        }
+        .padding(.horizontal, 24).padding(.vertical, 18)
+        .task(id: retry) {
+            error = nil
+            let bridge = Bridge(language: lang.rawValue)
+            defer { bridge.cancel() }
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                let result = try await bridge.request(["package-info", row.source, row.name], as: PackageInfo.self)
+                guard !Task.isCancelled else { return }
+                guard result.source == row.source, result.name == row.name else {
+                    throw BridgeError(message: lang("软件包标识已变化", "Package identity changed"))
+                }
+                info = result
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func detail(_ key: String, _ value: String) -> some View {
+        HStack {
+            Text(key).foregroundStyle(colors.secondary)
+            Spacer(minLength: 10)
+            Text(verbatim: value).textSelection(.enabled).multilineTextAlignment(.trailing)
+        }
+        .frame(minHeight: 42)
     }
 }
