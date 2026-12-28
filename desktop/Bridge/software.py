@@ -1,13 +1,52 @@
 """Homebrew inventory and confirmed, session-bound desktop operations."""
+import json
 import os
 import time
 from contextlib import closing
+from urllib.parse import urlsplit
 
-from mactools_packages import (Queries, Row, catalog, invalidate_selector_cache,
-                               json_inventory, plan, store_duplicate_casks)
+from mactools_packages import (Queries, Row, catalog, clean, inventory_items, invalidate_selector_cache,
+                               json_inventory, package_name, plan, store_duplicate_casks)
 from mactools_runtime import brew_path, run, text
 
 SOURCES = ('formula', 'cask')
+
+
+def package_info(source, name):
+    """Fetch one read-only inspector entry. Never use this to authorize a write."""
+    if source not in SOURCES:
+        raise ValueError('Invalid package source.')
+    name = package_name(name)
+    with closing(Queries(brew_path(), 12)) as queries:
+        payload = json.loads(queries.capture('info', '--json=v2', '--' + source, name))
+    cask = source == 'cask'
+    rows = inventory_items(payload, 'casks' if cask else 'formulae')
+    if len(rows) != 1:
+        raise ValueError(text('没有唯一匹配的软件详情。', 'No unique package details found.'))
+    item = rows[0]
+    short = item.get('token' if cask else 'name')
+    full = item.get('full_token' if cask else 'full_name') or short
+    if name not in (short, full):
+        raise ValueError(text('软件来源已变化，请刷新。', 'The package source changed. Refresh the list.'))
+
+    def field(value):
+        return clean(value).strip() if isinstance(value, str) else ''
+
+    names = item.get('name')
+    title = field(names[0]) if isinstance(names, list) and names else field(short)
+    versions = item.get('versions')
+    stable = versions.get('stable') if isinstance(versions, dict) else None
+    version = item.get('version') if cask else stable
+    homepage = field(item.get('homepage'))
+    try:
+        url = urlsplit(homepage)
+        if (url.scheme != 'https' or not url.hostname or url.username is not None
+                or '\\' in homepage or any(c.isspace() for c in homepage)):
+            homepage = ''
+    except ValueError:
+        homepage = ''
+    return dict(name=name, source=source, title=title or name, version=field(version),
+                description=field(item.get('desc')), homepage=homepage)
 
 
 def inventory(queries, action):

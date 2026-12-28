@@ -12,7 +12,6 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 
 # The bridge starts with -I -B, but flags do not propagate to subprocesses.
@@ -136,6 +135,9 @@ def dispatch(channel, argv):
     elif action == 'updates' and not args:
         from software import listing
         channel.send(listing('update'))
+    elif action == 'package-info' and len(args) == 2:
+        from software import package_info
+        channel.send(package_info(*args))
     elif action == 'packages-list' and len(args) == 1:
         from software import listing
         channel.send(listing(args[0]))
@@ -143,8 +145,8 @@ def dispatch(channel, argv):
         from software import review
         review(channel, args[0])
     elif action == 'doctor' and not args:
-        from mactools_system import doctor
-        channel.result(doctor(SimpleNamespace(timeout=10, offline=False, formula=False, cask=False)))
+        from diagnostics import diagnose
+        diagnose(channel)
     else:
         raise ValueError('Invalid desktop operation')
 
@@ -158,7 +160,7 @@ def main():
     isolated_commands.set(True)
     with closing(Channel()) as channel:
         try:
-            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'doctor'):
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor'):
                 channel.watch_window()
             dispatch(channel, sys.argv[1:])
         except (EOFError, BrokenPipeError):

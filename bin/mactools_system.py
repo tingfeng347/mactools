@@ -23,12 +23,14 @@ def positive(value):
     return number
 
 
-def doctor(args):
+def doctor(args, *, reporter=None):
     failed = False
 
     def report(status, label, started=None, detail=''):
         nonlocal failed
         failed |= status == 'FAIL'
+        if reporter is not None:
+            reporter(status, label)
         elapsed = 0 if started is None else (time.monotonic() - started) * 1000
         print(f'{status:4} {label:28} {elapsed:8.0f}ms {detail}')
 

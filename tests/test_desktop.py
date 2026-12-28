@@ -301,6 +301,54 @@ esac
         self.assertFalse(result['data']['success'])
         self.assertEqual((self.home/'actions').read_text().splitlines()[-1], 'upgrade --formula bat')
 
+    def test_package_info_is_read_only_and_keeps_the_requested_source(self):
+        self.fake_brew(r'''
+[[ "$1" = info && "$2" = --json=v2 && "$HOMEBREW_NO_AUTO_UPDATE" = 1 ]]
+case "$3 $4" in
+  "--cask vendor/apps/demo") echo '{"casks":[{"token":"demo","full_token":"vendor/apps/demo","name":["Demo Editor"],"version":"2.1","desc":"A text editor","homepage":"https://example.org/editor"}]}' ;;
+  "--formula demo") echo '{"formulae":[{"name":"demo","versions":{"stable":"1.8"},"homepage":"file:///private"}]}' ;;
+  *) exit 5 ;;
+esac
+''')
+        result = self.run_bridge('package-info', 'cask', 'vendor/apps/demo')[0]['data']
+        self.assertEqual(result, dict(source='cask', name='vendor/apps/demo', title='Demo Editor',
+                                      version='2.1', description='A text editor',
+                                      homepage='https://example.org/editor'))
+        result = self.run_bridge('package-info', 'formula', 'demo')[0]['data']
+        self.assertEqual(result, dict(source='formula', name='demo', title='demo', version='1.8',
+                                      description='', homepage=''))
+
+    def test_package_info_rejects_unsafe_arguments_and_wrong_identity(self):
+        self.fake_brew("""touch "$HOME/called"
+echo '{"casks":[{"token":"demo","full_token":"other/tap/demo"}]}'""")
+        for args in (('cask', '--help'), ('shell', 'demo'), ('formula', '../name'),
+                     ('cask', 'demo', '--zap'), ('cask', 'https://example.org/')):
+            self.run_bridge('package-info', *args, success=False)
+        self.assertFalse((self.home / 'called').exists())
+        self.run_bridge('package-info', 'cask', 'vendor/apps/demo', success=False)
+        self.assertTrue((self.home / 'called').exists())
+
+    def test_doctor_does_not_expose_raw_list_as_summary_rows(self):
+        import mactools_desktop
+        import mactools_system
+        channel = Mock()
+        channel.output.return_value = 'full report'
+        def run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, 'hidden-package\n' if 'list' in argv else '/usr/local', '')
+        with patch.object(mactools_system, 'run', side_effect=run), \
+             patch.object(mactools_system, 'brew_path', return_value='/stub/brew'), \
+             patch.object(mactools_system, 'cache_dir', return_value=self.home), \
+             patch.object(mactools_system, 'fetch', side_effect=TimeoutError('fixture timeout')), \
+             patch.dict(os.environ, MACTOOLS_LANG='zh'), patch('builtins.print'):
+            mactools_desktop.dispatch(channel, ['doctor'])
+        data = channel.send.call_args.args[0]
+        self.assertFalse(data['success'])
+        self.assertEqual(data['output'], 'full report')
+        self.assertNotIn('hidden-package', str(data['checks']))
+        self.assertEqual(len(data['checks']), len({row['id'] for row in data['checks']}))
+        self.assertEqual(data['checks'][0]['status'], 'FAIL')
+        self.assertTrue(any('网络' in r['title'] and r['status'] == 'FAIL' for r in data['checks']))
+
     def test_offline_updates(self):
         self.fake_brew('''[[ "$1" == outdated && "$2" == --json=v2 ]]
 echo '{"formulae":[{"name":"item","installed_versions":["1.0"],"current_version":"2.0"}],"casks":[]}'
