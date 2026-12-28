@@ -19,7 +19,7 @@ open desktop/.build/MacTools.app
 
 The script builds for the current architecture, copies the matching CLI modules, Mole source archive and licenses, then checks the ad hoc signature. It only replaces the local build in `desktop/.build/MacTools.app`. Your installed CLI and Applications folder remain unchanged. The build is unnotarized. Release builds include [CPython 3.12.16](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110). The build script downloads it once, verifies the architecture-specific SHA-256 digest and caches the archive. Debug builds and source tests still use local Python 3.9+.
 
-In Settings, pick a preview for System, Light or Dark. Set the language to System, Simplified Chinese or English. Page and appearance changes respect Reduce Motion. Preferences are separate from CLI settings. Use ⌘, for Settings, ⌘F to focus search and ⌘R to refresh. Sampling defaults to 2 seconds. Choose a preset from the menu or adjust the interval in half-second steps from 0.5 to 60 seconds.
+In Settings, pick a preview for System, Light or Dark. Set the language to System, Simplified Chinese or English. Page and appearance changes respect Reduce Motion. Preferences are separate from CLI settings. Use ⌘1 through ⌘7 to follow the sidebar order, ⌘, for Settings, ⌘F to open search and ⌘R to refresh. The upper-left sidebar button restores navigation in narrow windows. Sampling defaults to 2 seconds. Choose a preset from the menu or adjust the interval in half-second steps from 0.5 to 60 seconds.
 
 ## Pages
 
@@ -29,18 +29,24 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 | Clean | Settings |
 | ![Cleanup estimates](../docs/images/desktop/cleanup.png) | ![English settings](../docs/images/desktop/settings-en.png) |
 
-- **Overview** shows one minute of load and network history, memory and disk use. A dash indicates an unavailable measurement, including rates during warm-up. Shortcuts reflect the latest checks in the current session.
-- **Monitor** supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
+- **Overview** shows up to one minute of CPU history, current GPU load and network rates, memory and disk use. A dash indicates an unavailable measurement, including rates during warm-up. Shortcuts reflect the latest checks in the current session.
+- **Monitor** keeps the process list in place while switching between CPU, memory, disk and network charts. Disk and network rates refer to the sampled device or interface. It supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
 - **Uninstall** checks the local app bundle by default. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
 - **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
-- **Software** lets you select individual updates or all filtered results. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install, or use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
-- **Tools** checks Homebrew, caches and connectivity. AI clients, mirrors and optimization appear under Advanced tools and require explicit confirmation to open Terminal. The toolbar menu opens an in-app guide.
+- **Software** lets you review a single update with the button on its row. Check multiple rows or select all filtered results for a batch. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install. Select a result for details, then review one installation or add it to a list. The list survives returning from compact details. Use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
+- **Tools** checks Homebrew, caches and connectivity. AI clients, mirrors and optimization appear under Advanced tools and require explicit confirmation to open Terminal. Issues appear first. Expand the report for details or open the in-app guide.
 
 | Select updates | Search the catalog |
 | --- | --- |
 | ![Select packages](../docs/images/desktop/software-updates.png) | ![Search packages](../docs/images/desktop/software-install.png) |
 
 Review and confirm software actions in the window. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
+
+| Dark mode | Compact layout |
+| --- | --- |
+| ![Updates in dark mode](../docs/images/desktop/software-dark.png) | ![Compact updates](../docs/images/desktop/software-compact.png) |
+
+[Example diagnostic results](../docs/images/desktop/tools-light.png)
 
 ## Background updates
 
