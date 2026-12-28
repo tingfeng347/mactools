@@ -33,14 +33,14 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 - **Monitor** keeps the process list in place while switching between CPU, memory, disk and network charts. Disk and network rates refer to the sampled device or interface. It supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
 - **Uninstall** checks the local app bundle by default. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
 - **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
-- **Software** lets you review a single update with the button on its row. Check multiple rows or select all filtered results for a batch. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install. Select a result for details, then review one installation or add it to a list. The list survives returning from compact details. Use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
+- **Software** lets you start a single update with the button on its row. Check multiple rows or select all filtered results for a batch. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install. Select a result for details, then review one installation or add it to a list. The list survives returning from compact details. Use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
 - **Tools** checks Homebrew, caches and connectivity. AI clients, mirrors and optimization appear under Advanced tools and require explicit confirmation to open Terminal. Issues appear first. Expand the report for details or open the in-app guide.
 
 | Select updates | Search the catalog |
 | --- | --- |
 | ![Select packages](../docs/images/desktop/software-updates.png) | ![Search packages](../docs/images/desktop/software-install.png) |
 
-Review and confirm software actions in the window. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
+Review and confirm installs and removals in the window. Update buttons submit work immediately. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
 
 | Dark mode | Compact layout |
 | --- | --- |
@@ -50,9 +50,13 @@ Review and confirm software actions in the window. Names, sources and available 
 
 ## Background updates
 
-Select updates in Software, review the list and click Update in background. The sheet closes and you can navigate or minimize the window. Keep MacTools running until the update finishes. Other installs, removals and cleanup actions must wait. Click the upper-right progress indicator to inspect the list.
+Click Update on a row or Update selected for a batch. Updates go directly to the background queue without a second prompt. Batches run in order and recheck package identity and versions before starting. If a batch fails, the queue continues.
 
-A banner in the top-right corner shows the outcome. Click the status icon to revisit the latest result after the banner disappears. Opt in on the confirmation sheet to receive macOS notifications while using another app. In-app notifications work without permission.
+Keep searching and selecting other packages while an update runs. Select all excludes running and queued items. The top-right indicator shows progress, lets you remove waiting batches and lists the latest ten results for this session. Keep MacTools running. You can navigate and minimize the window while waiting. Installs, removals and cleanup must wait until the queue finishes.
+
+![Update queue](../docs/images/desktop/update-queue.png)
+
+Results appear only in the app, without system notification permission. macOS may ask for permission to change other applications. Check [System Settings → Privacy & Security → App Management](https://support.apple.com/guide/mac-help/mchl211c911f/mac). Relevant failures include a shortcut to settings. MacTools does not automatically elevate privileges.
 
 ![Background update completion banner](../docs/images/desktop/update-notice.png)
 
