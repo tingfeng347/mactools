@@ -46,12 +46,9 @@ struct SettingsPage: View {
                         }
                         section(lang("软件更新", "Software updates")) {
                             HStack {
-                                label("bell", lang("完成时发送系统通知", "Notify when updates finish"),
-                                      subtitle: lang("使用其他应用时也能收到提醒", "Get a notification while using other apps"))
+                                label("bell", lang("后台更新", "Background updates"),
+                                      subtitle: lang("更新会按顺序执行，结果显示在窗口右上角。", "Updates run in order. Results appear in the top-right corner."))
                                 Spacer(minLength: 8)
-                                UpdateNotificationPreference()
-                                    .labelsHidden()
-                                    .toggleStyle(.switch)
                             }
                             .frame(height: compact ? 61 : 70)
                             Rule()
@@ -81,7 +78,7 @@ struct SettingsPage: View {
     }
 
     private var preview: some View {
-        let latest = model.lastUpdate.flatMap { $0.result?.success == true ? $0 : nil }
+        let latest = model.queue.recent.first { $0.result?.success == true }
         return HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 23)).foregroundStyle(colors.action)

@@ -133,28 +133,20 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
 }
 
 @Test @MainActor func confirmedUpdateCanLeaveThePageWithoutAllowingAnotherWrite() async {
-    let model = DesktopModel(arguments: ["--page", "software", "--language", "zh"])
-    let plan = ReviewedPlan(output: "Example", size: nil, canApply: true)
-    let session = ReviewSession(.packages(.update, 1), plan: plan, owner: Bridge(language: "zh"))
-    session.confirm(in: model)
-    #expect(model.updating)
-    #expect(!model.applying)
-    #expect(model.busy)
+    let model = DesktopModel(arguments: ["--page", "software", "--language", "zh"],
+                             queue: UpdateQueue { _, _ in ActionResult(output: "ok", success: true) })
+    let row = SoftwareUpdate(name: "example", source: "formula", current: "1", target: "2")
+    #expect(model.queue.submit([row], language: .zh))
+    #expect(model.updating && !model.applying && model.busy)
     model.navigate(to: .monitor)
     #expect(model.page == .monitor)
-    session.close()
-    #expect(session.executing)
+    let plan = ReviewedPlan(output: "Example", size: nil, canApply: true)
     let second = ReviewSession(.clean(count: 1), plan: plan, owner: Bridge(language: "zh"))
     second.confirm(in: model)
     #expect(!second.executing)
-    // A bridge without a child returns an error. It must still release the
-    // busy state and publish exactly one failure notification.
-    for _ in 0..<100 where model.updating { await Task.yield() }
+    for _ in 0..<500 where model.updating { await Task.yield() }
     #expect(!model.busy)
-    #expect(model.updateNotice == session.id)
-    #expect(model.lastUpdate?.result?.success == false)
-    #expect(model.refresh == 0)
-    #expect(model.updateRevision == 1)
-    session.confirm(in: model)
-    #expect(!model.updating)
+    #expect(model.queue.notice == model.queue.recent.first?.id)
+    #expect(model.lastUpdate?.result?.success == true)
+    #expect(model.refresh == 0 && model.queue.revision == 1)
 }

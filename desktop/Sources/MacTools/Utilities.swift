@@ -278,8 +278,8 @@ struct GettingStarted: View {
         VStack(alignment: .leading, spacing: 20) {
             Text(lang("使用指南", "Getting started")).font(.title2.bold())
             GuideItem(symbol: "shippingbox", topic: lang("安装与更新", "Install and update"),
-                      detail: lang("在软件管理里单独更新、勾选多项或把待安装软件加入清单。换搜索词后选择仍会保留，可用「查看已选」核对。此功能需要 Homebrew。",
-                                   "Update one package or select several. For installs, use Add to list. Selections survive searches. Use Show selected to review them. Requires Homebrew."))
+                      detail: lang("点击更新即在后台执行。更新时可继续选其他软件加入队列，点击右上角查看结果或移出等待中的批次。此功能需要 Homebrew。",
+                                   "Updates start in the background. Queue more packages while working. Click the top-right status to see results or remove waiting batches. Requires Homebrew."))
             GuideItem(symbol: "trash", topic: lang("卸载应用", "Remove an app"),
                       detail: lang("在卸载页选择应用，默认保留个人数据。需要清理残留时再开启扫描，确认前逐项检查路径。",
                                    "Select an app in Uninstall. Personal files are kept by default. Enable Scan leftovers only if needed and review the paths."))

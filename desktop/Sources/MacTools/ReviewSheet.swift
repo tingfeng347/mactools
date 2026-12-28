@@ -25,39 +25,21 @@ final class ReviewSession: Identifiable {
     }
 
     var canConfirm: Bool {
-        plan.canApply && plan.requiresTerminal != true
+        if case .packages(.update, _) = kind { return false }
+        return plan.canApply && plan.requiresTerminal != true
             && !plan.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !executing && !closed
-    }
-
-    var isUpdate: Bool {
-        if case .packages(.update, _) = kind { return true }
-        return false
     }
 
     func confirm(in model: DesktopModel) {
         guard canConfirm, !model.busy else { return }
         executing = true
-        if isUpdate {
-            model.updateNotice = nil
-            model.showUpdateDetails = false
-            model.lastUpdate = self
-        } else {
-            model.applying = true
-        }
-        // Finish a confirmed operation independently of view refreshes.
+        model.applying = true
         Task {
             defer {
                 executing = false
-                if isUpdate {
-                    model.updates = nil
-                    model.updateRevision &+= 1
-                    model.updateNotice = model.showUpdateDetails ? nil : id
-                    UpdateNotifications.postIfNeeded(self, language: model.language)
-                } else {
-                    model.invalidateInventory()
-                    model.applying = false
-                }
+                model.invalidateInventory()
+                model.applying = false
                 close()
             }
             do {
@@ -93,9 +75,6 @@ struct ReviewSheet: View {
         }
         switch session.kind {
         case .packages(let action, let count):
-            if count == 1, action == .update, let package = session.plan.packages?.first {
-                return lang("仅更新 ", "Update only ") + package.name
-            }
             return action.verb(lang) + lang(" \(count) 个软件包", " \(count) package\(count == 1 ? "" : "s")")
         case .uninstall(let name, _): return lang("卸载 ", "Uninstall ") + name
         case .clean(let count): return lang("清理计划 · \(count) 项", "Cleanup plan · \(count) selected")
@@ -132,7 +111,6 @@ struct ReviewSheet: View {
 
     private var confirmTitle: String {
         switch session.kind {
-        case .packages(.update, _): lang("后台更新", "Update in background")
         case .packages(let action, _): lang("确认", "") + action.verb(lang)
         case .uninstall: lang("确认卸载", "Uninstall")
         case .clean: lang("确认清理", "Clean")
@@ -188,9 +166,6 @@ struct ReviewSheet: View {
             .frame(height: previewHeight)
             .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
             .id(session.result != nil)
-            if session.isUpdate && session.result == nil {
-                UpdateNotificationPreference()
-            }
             HStack {
                 if session.executing {
                     ProgressView().controlSize(.small)
@@ -213,7 +188,6 @@ struct ReviewSheet: View {
                     } else if session.result == nil {
                         Button(confirmTitle, role: destructive ? .destructive : nil) {
                             session.confirm(in: model)
-                            if session.isUpdate && session.executing { dismiss() }
                         }
                         .disabled(!session.canConfirm || model.busy)
                         .accessibilityIdentifier("review.apply")

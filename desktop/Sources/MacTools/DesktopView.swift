@@ -8,11 +8,9 @@ final class DesktopModel {
     private(set) var refresh = 0
     var language: Language { preferences.language.resolved() }
     var applying = false
-    var lastUpdate: ReviewSession?
-    var updateNotice: UUID?
-    var showUpdateDetails = false
-    var updateRevision = 0
-    var updating: Bool { lastUpdate?.executing == true }
+    let queue: UpdateQueue
+    var lastUpdate: UpdateBatch? { queue.current ?? queue.recent.first }
+    var updating: Bool { queue.current != nil }
     var busy: Bool { applying || updating }
     var terminalError: String?
     var updates: [SoftwareUpdate]?
@@ -21,7 +19,8 @@ final class DesktopModel {
     var showSidebar: Bool?
     var scannedSize: Int64?
 
-    init(defaults: UserDefaults = .standard, arguments: [String] = CommandLine.arguments) {
+    init(defaults: UserDefaults = .standard, arguments: [String] = CommandLine.arguments, queue: UpdateQueue = UpdateQueue()) {
+        self.queue = queue
         preferences = Preferences(defaults: defaults, arguments: arguments)
         page = arguments.value(after: "--page").flatMap(Page.init) ?? .dashboard
     }
@@ -84,6 +83,7 @@ struct DesktopView: View {
             .modifier(ThemeTransition(progress: scheme == .dark ? 1 : 0))
             .animation(reduceMotion ? nil : DesktopMotion.appearance, value: scheme)
             .preventWindowClose(model.busy)
+            .onChange(of: model.queue.revision) { model.updates = nil }
             .task(id: model.monitor.key(for: model)) {
                 await model.monitor.observe(for: model)
             }
@@ -133,14 +133,14 @@ struct DesktopView: View {
         }
         .font(.system(size: 15))
         .overlay(alignment: .topTrailing) {
-            if let job = model.lastUpdate, job.id == model.updateNotice, !model.showUpdateDetails {
+            if let job = model.queue.recent.first, job.id == model.queue.notice, !model.queue.showDetails {
                 UpdateBanner(model: model, job: job)
                     .padding(.top, 58).padding(.trailing, 20)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
                     .id(job.id)
             }
         }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.updateNotice)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.queue.notice)
     }
 
     @ViewBuilder private var page: some View {

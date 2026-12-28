@@ -1,84 +1,49 @@
 import SwiftUI
-import UserNotifications
-
-extension ReviewSession {
-    func updateTitle(_ lang: Language) -> String {
-        guard case .packages(.update, let count) = kind else { return "" }
-        if executing {
-            return lang("正在更新 \(count) 项", "Updating \(count) item\(count == 1 ? "" : "s")")
-        }
-        if result?.success == true {
-            return lang("\(count) 项更新已完成", "\(count) update\(count == 1 ? "" : "s") completed")
-        }
-        return lang("更新未完成", "Update incomplete")
-    }
-
-    var updateNames: String {
-        plan.packages?.map(\.name).joined(separator: ", ") ?? plan.output
-    }
-}
-
-@MainActor
-enum UpdateNotifications {
-    static let key = "backgroundUpdateNotifications"
-
-    static func postIfNeeded(_ job: ReviewSession, language: Language) {
-        guard UserDefaults.standard.bool(forKey: key), Bundle.main.bundleURL.pathExtension == "app",
-              !NSApp.isActive || NSApp.keyWindow == nil else { return }
-        let content = UNMutableNotificationContent()
-        content.title = "MacTools"
-        content.body = job.updateTitle(language)
-        let request = UNNotificationRequest(identifier: job.id.uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { _ in }
-    }
-}
-
-struct UpdateNotificationPreference: View {
-    @Environment(\.language) private var lang
-    @AppStorage(UpdateNotifications.key) private var enabled = false
-    @ViewState private var denied = false
-    @ViewState private var requesting = false
-
-    var body: some View {
-        Toggle(lang("切到其他应用时通过系统通知提醒我", "Notify me when MacTools is in the background"),
-               isOn: Binding(get: { enabled }, set: { value in
-            if !value { enabled = false; return }
-            guard Bundle.main.bundleURL.pathExtension == "app" else { return }
-            requesting = true
-            Task {
-                let center = UNUserNotificationCenter.current()
-                enabled = (try? await center.requestAuthorization(options: [.alert])) == true
-                denied = !enabled
-                requesting = false
-            }
-        }))
-        .font(.callout)
-        .disabled(requesting)
-        .accessibilityIdentifier("update.notifications")
-        .alert(lang("系统通知未开启", "System notifications are off"), isPresented: $denied) {
-            Button(lang("知道了", "OK")) {}
-        } message: {
-            Text(lang("可在系统设置的通知中允许 MacTools 发送通知。窗口内仍会显示更新结果。",
-                      "Allow MacTools in System Settings → Notifications. The result will still appear in the app."))
-        }
-    }
-}
 
 struct UpdateControl: View {
-    @Bindable var model: DesktopModel
-    let job: ReviewSession
+    let model: DesktopModel
+    let job: UpdateBatch
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
 
+    private func batchRow(_ batch: UpdateBatch, _ status: String, cancellable: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(status).font(.subheadline.bold())
+                    .foregroundStyle(batch.result?.success == false ? colors.orange : colors.secondary)
+                Spacer()
+                if cancellable {
+                    Button(lang("移出队列", "Remove from queue")) { model.queue.cancelWaiting(batch.id) }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("update.cancel." + batch.id.uuidString)
+                }
+            }
+            Text(verbatim: batch.updateNames).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if let result = batch.result, !result.success {
+                if result.appManagement == true,
+                   let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles") {
+                    Link(lang("打开 App 管理设置", "Open App Management settings"), destination: settings)
+                        .accessibilityIdentifier("update.appManagement")
+                }
+                Text(verbatim: result.output).font(.callout).foregroundStyle(colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            Rule()
+        }
+    }
+
     var body: some View {
         Button {
-            model.updateNotice = nil
-            model.showUpdateDetails.toggle()
+            model.queue.notice = nil
+            model.queue.showDetails.toggle()
         } label: {
             HStack(spacing: 7) {
                 if job.executing {
                     ProgressView().controlSize(.small)
                     Text(job.updateTitle(lang)).font(.callout)
+                    if model.queue.waitingCount > 0 {
+                        Text("+\(model.queue.waitingCount)").font(.caption.bold()).foregroundStyle(colors.action)
+                    }
                 } else {
                     Image(systemName: job.result?.success == true ? "checkmark.circle" : "exclamationmark.circle.fill")
                         .font(.system(size: 18)).foregroundStyle(job.result?.success == true ? colors.blue : colors.orange)
@@ -90,38 +55,51 @@ struct UpdateControl: View {
         .help(lang("查看更新详情", "View update details"))
         .accessibilityLabel(job.updateTitle(lang))
         .accessibilityIdentifier("update.activity")
-        .popover(isPresented: $model.showUpdateDetails, arrowEdge: .bottom) {
+        .popover(isPresented: Binding(get: { model.queue.showDetails }, set: { model.queue.showDetails = $0 }), arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(job.updateTitle(lang)).font(.headline)
+                HStack {
+                    Text(lang("更新队列", "Update queue")).font(.headline)
+                    Spacer()
+                    if model.queue.waitingCount > 0 {
+                        Text(lang("\(model.queue.waitingCount) 项等待中", "\(model.queue.waitingCount) waiting"))
+                            .font(.callout).foregroundStyle(colors.secondary)
+                    }
+                }
                 if job.executing {
                     Text(lang("可以切换页面或最小化窗口，更新完成前请保持 MacTools 运行。",
                               "You can navigate or minimize the window. Keep MacTools running until the update finishes."))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if let result = job.result, !result.success {
-                    OutputText(value: result.output).frame(height: 180)
-                } else {
-                    ScrollView {
-                        Text(verbatim: job.plan.output).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let running = model.queue.current {
+                            batchRow(running, lang("更新中", "Running"))
+                        }
+                        ForEach(model.queue.waiting) { batch in
+                            batchRow(batch, lang("排队中", "Queued"), cancellable: true)
+                        }
+                        ForEach(model.queue.recent) { batch in
+                            batchRow(batch, batch.result?.success == true ? lang("已完成", "Completed") : lang("未完成", "Failed"))
+                        }
                     }
-                    .frame(height: min(220, CGFloat(max(2, job.plan.output.components(separatedBy: "\n").count)) * 28))
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(height: min(310, max(job.result?.success == false ? 205 : 96,
+                                             96 * CGFloat(model.queue.waiting.count + model.queue.recent.count + (model.updating ? 1 : 0)))))
                 HStack {
                     Spacer()
-                    Button(lang("关闭", "Close")) { model.showUpdateDetails = false }
+                    Button(lang("关闭", "Close")) { model.queue.showDetails = false }
                         .accessibilityIdentifier("update.closeDetails")
                 }
             }
-            .padding(18).frame(width: 370)
+            .padding(18).frame(width: 392)
         }
     }
 }
 
 struct UpdateBanner: View {
     let model: DesktopModel
-    let job: ReviewSession
+    let job: UpdateBatch
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     @Environment(\.scenePhase) private var phase
@@ -130,8 +108,8 @@ struct UpdateBanner: View {
         let success = job.result?.success == true
         HStack(spacing: 12) {
             Button {
-                model.updateNotice = nil
-                model.showUpdateDetails = true
+                model.queue.notice = nil
+                model.queue.showDetails = true
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
@@ -146,7 +124,7 @@ struct UpdateBanner: View {
                 .contentShape(Rectangle())
             }
             .accessibilityIdentifier("update.notice")
-            Button { model.updateNotice = nil } label: {
+            Button { model.queue.notice = nil } label: {
                 Image(systemName: "xmark").font(.callout).frame(width: 22, height: 26)
             }
             .accessibilityLabel(lang("关闭通知", "Dismiss notification"))
@@ -160,7 +138,7 @@ struct UpdateBanner: View {
         .task(id: phase) {
             guard phase == .active else { return }
             try? await Task.sleep(for: .seconds(success ? 6 : 12))
-            if !Task.isCancelled && model.updateNotice == job.id { model.updateNotice = nil }
+            if !Task.isCancelled && model.queue.notice == job.id { model.queue.notice = nil }
         }
     }
 }

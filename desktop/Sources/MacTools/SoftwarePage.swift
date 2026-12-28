@@ -43,6 +43,14 @@ struct PackageSelection {
     }
 
     mutating func clear() { ids.removeAll() }
+    mutating func remove(_ submitted: Set<String>) { ids.subtract(submitted) }
+
+    func refreshed(with rows: [SoftwareUpdate]) -> PackageSelection {
+        let old = Set(chosen)
+        var result = PackageSelection(rows: rows)
+        result.ids = Set(rows.filter { old.contains($0) }.map(\.id))
+        return result
+    }
 }
 
 struct SoftwarePage: View {
@@ -77,7 +85,11 @@ struct SoftwarePage: View {
         return action.title(lang)
     }
 
-    private var locked: Bool { filtering || pending != nil || model.busy || checking }
+    @ViewState private var loadedRevision: Int?
+    private var locked: Bool { filtering || pending != nil || model.applying || checking || (model.updating && action != .update) }
+    private var unavailable: Set<String> {
+        model.queue.reservedIDs.union(model.queue.completedIDs)
+    }
     private var hasFooter: Bool {
         pending != nil || model.updating || !selection.ids.isEmpty || action == .remove
     }
@@ -92,7 +104,7 @@ struct SoftwarePage: View {
                     .frame(width: lang == .en ? 264 : 238)
                     .disabled(pending != nil)
                 Spacer(minLength: 0)
-                let compact = workspace.compact || model.updating
+                let compact = workspace.compact || (model.updating && workspace.width < 900)
                 SearchField(lang("搜索软件", "Search software"), query: $query, id: "software.search", compact: compact)
                     .frame(width: compact ? 34 : min(226, workspace.width * 0.235))
                     .disabled(pending != nil || onlySelected)
@@ -135,9 +147,11 @@ struct SoftwarePage: View {
             inspected = nil
             showInspector = false
         }
-        .task(id: "\(action.id)-\(model.refresh)-\(model.updateRevision)") { await load() }
-        .onChange(of: model.updating) {
-            if model.updating { selection.clear() }
+        .task(id: "\(action.id)-\(model.refresh)-\(action == .update ? model.queue.revision : 0)") {
+            let revision = model.queue.revision
+            let preserve = loadedRevision != nil && loadedRevision != revision && action == .update && checkedAt != nil
+            loadedRevision = revision
+            await load(preserveSelection: preserve)
         }
         .onChange(of: onlySelected) { requestFilter() }
         .onChange(of: selection.ids) {
@@ -182,15 +196,17 @@ struct SoftwarePage: View {
             Spacer(minLength: 0)
             if !onlySelected {
                 sourceMenu
-                if action == .update && !model.updating {
-                    let all = !visible.isEmpty && visible.allSatisfy { selection.ids.contains($0.id) }
+                if action == .update {
+                    let blocked = unavailable
+                    let available = visible.filter { !blocked.contains($0.id) }
+                    let all = !available.isEmpty && available.allSatisfy { selection.ids.contains($0.id) }
                     let filtered = !query.isEmpty || !source.isEmpty
                     Button(all ? (filtered ? lang("取消全选结果", "Deselect results") : lang("取消全选", "Deselect all"))
                            : (filtered ? lang("全选结果", "Select results") : lang("全选", "Select all"))) {
-                        selection.toggle(visible)
+                        selection.toggle(available)
                     }
                     .buttonStyle(.plain).foregroundStyle(colors.action).fontWeight(.medium)
-                    .disabled(visible.isEmpty || locked)
+                    .disabled(available.isEmpty || locked)
                     .accessibilityIdentifier("software.all")
                 }
             }
@@ -245,7 +261,10 @@ struct SoftwarePage: View {
     }
 
     private var results: some View {
-        ScrollView {
+        let running = model.queue.runningUpdateIDs
+        let reserved = model.queue.reservedIDs
+        let completed = model.queue.completedIDs
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(["cask", "formula"], id: \.self) { kind in
                     let group = visible.filter { $0.source == kind }
@@ -256,7 +275,12 @@ struct SoftwarePage: View {
                             .accessibilityAddTraits(.isHeader)
                             .padding(.leading, 6).frame(height: 32)
                         ForEach(group) { row in
-                            PackageRow(row: row, action: action, selected: selection.ids.contains(row.id)) {
+                            let state: String? = action != .update ? nil :
+                                running.contains(row.id) ? lang("更新中", "Updating") :
+                                reserved.contains(row.id) ? lang("排队中", "Queued") :
+                                completed.contains(row.id) ? lang("已完成", "Completed") : nil
+                            PackageRow(row: row, action: action, selected: selection.ids.contains(row.id),
+                                       status: state, queueing: model.updating) {
                                 selection.toggle([row])
                             } single: {
                                 prepare([row])
@@ -337,11 +361,11 @@ struct SoftwarePage: View {
 
     private var footer: some View {
         HStack(spacing: 16) {
-            if model.updating, let job = model.lastUpdate {
+            if model.updating, selection.ids.isEmpty, let job = model.lastUpdate {
                 Text(verbatim: job.updateNames).lineLimit(1).truncationMode(.tail)
                     .foregroundStyle(colors.secondary).help(job.updateNames)
                 Spacer()
-                Button(lang("查看进度", "View progress")) { model.showUpdateDetails = true }
+                Button(lang("查看进度", "View progress")) { model.queue.showDetails = true }
                     .foregroundStyle(colors.action)
                     .accessibilityIdentifier("software.progress")
             } else if pending != nil {
@@ -364,7 +388,8 @@ struct SoftwarePage: View {
                 Button(lang("清空", "Clear")) { selection.clear() }.foregroundStyle(colors.secondary)
                 Spacer(minLength: 2)
                 Button { prepare(selection.chosen) } label: {
-                    Label(lang(action.verb(lang) + "所选", action.verb(lang) + " selected"),
+                    Label(action == .update && model.updating ? lang("加入队列", "Add to queue") :
+                            lang(action.verb(lang) + "所选", action.verb(lang) + " selected"),
                           systemImage: action == .remove ? "trash" : "arrow.down.to.line")
                 }
                 .buttonStyle(PrimaryStyle())
@@ -415,10 +440,12 @@ struct SoftwarePage: View {
         filtering = false
     }
 
-    private func load() async {
+    private func load(preserveSelection: Bool) async {
         cancel()
-        onlySelected = false
-        selection = PackageSelection(rows: [])
+        if !preserveSelection {
+            onlySelected = false
+            selection = PackageSelection(rows: [])
+        }
         visible = []
         inspected = nil
         showInspector = false
@@ -433,8 +460,9 @@ struct SoftwarePage: View {
             let rows = try await bridge.request(args, as: [SoftwareUpdate].self)
             guard !Task.isCancelled else { return }
             if action == .update { model.updates = rows; checkedAt = Date() }
-            selection = PackageSelection(rows: rows)
-            if query.isEmpty && source.isEmpty {
+            selection = selection.refreshed(with: rows)
+            if selection.ids.isEmpty { onlySelected = false }
+            if query.isEmpty && source.isEmpty && !onlySelected {
                 filterID &+= 1
                 display(rows)
                 filtering = false
@@ -444,6 +472,8 @@ struct SoftwarePage: View {
         } catch {
             guard !Task.isCancelled else { return }
             if action == .update { model.updates = nil }
+            selection.clear()
+            onlySelected = false
             self.error = error.localizedDescription
         }
         checking = false
@@ -456,6 +486,11 @@ struct SoftwarePage: View {
 
     private func prepare(_ items: [SoftwareUpdate]) {
         guard !locked, review == nil, !items.isEmpty else { return }
+        if action == .update {
+            guard model.queue.submit(items, language: lang) else { return }
+            selection.remove(Set(items.map(\.id)))
+            return
+        }
         let mode = action
         let bridge = Bridge(language: lang.rawValue)
         pending = bridge
@@ -532,6 +567,8 @@ private struct PackageRow: View {
     let row: SoftwareUpdate
     let action: PackageAction
     let selected: Bool
+    let status: String?
+    let queueing: Bool
     let toggle: () -> Void
     let single: () -> Void
 
@@ -550,10 +587,15 @@ private struct PackageRow: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier("software.row." + row.id)
-            if action == .update {
-                Button(action.verb(lang), action: single)
+            .disabled(status != nil)
+            if let status {
+                Text(status).font(.callout.weight(.medium))
+                    .foregroundStyle(colors.secondary).frame(minWidth: 72)
+                    .accessibilityIdentifier("software.status." + row.id)
+            } else if action == .update {
+                Button(queueing ? lang("加入队列", "Queue") : action.verb(lang), action: single)
                     .buttonStyle(RowActionStyle())
-                    .accessibilityLabel(lang("仅更新 ", "Update only ") + row.name)
+                    .accessibilityLabel((queueing ? lang("加入队列 ", "Queue ") : lang("仅更新 ", "Update only ")) + row.name)
                     .accessibilityIdentifier("software.single." + row.id)
             }
         }
