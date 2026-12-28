@@ -62,6 +62,7 @@ struct ActionResult: Decodable, Sendable {
     let output: String
     let success: Bool
     var checks: [DiagnosticCheck]?
+    var appManagement: Bool?
 }
 
 struct DiagnosticCheck: Decodable, Sendable, Identifiable {

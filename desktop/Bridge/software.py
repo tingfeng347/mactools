@@ -105,6 +105,35 @@ def resolve(queries, action, items):
     return selected
 
 
+def failure_response(detail, *, cask=False):
+    """Keep the original error available. Never retry with more privileges."""
+    message = detail.casefold()
+    app_management = False
+    if any(token in message for token in ('-1743', 'not authorized to send apple events', '无权发送苹果事件')):
+        hint = text('无法请求应用退出。保存工作并手动退出该应用后重试，或检查系统设置中的“隐私与安全 → 自动化”。',
+                    'Could not request the app to quit. Save your work and quit it manually, or check Privacy & Security → Automation.')
+    elif any(token in message for token in ('sudo:', 'administrator privileges', 'a password is required',
+                                           'requires sudo', 'sudo is required', '需要管理员权限')):
+        hint = text('此操作需要管理员授权。后台任务不能输入密码。请使用软件官方安装器完成操作。',
+                    'This operation requires administrator authorization. Use the official installer to complete it.')
+    elif cask and ('/applications/' in message or '.app' in message) and any(
+            token in message for token in ('operation not permitted', 'permission denied', '不允许的操作', '操作不被允许', '没有权限')):
+        app_management = True
+        hint = text('无法修改应用。请先退出目标应用，并检查“系统设置 → 隐私与安全 → App 管理”中的 MacTools 权限。',
+                    'Could not modify the app. Quit the target app and check MacTools in System Settings → Privacy & Security → App Management.')
+    elif any(token in message for token in ('permission denied', 'operation not permitted', 'not writable',
+                                           'access denied', 'read-only file system', '权限不够', '没有权限')):
+        hint = text('无法写入目标位置。请检查下方路径的写入权限，不要用管理员身份运行 Homebrew。',
+                    'Check write access to the path below. Do not run Homebrew as root.')
+    elif any(token in message for token in ('please quit', 'is currently running', 'is still running', '请先退出')):
+        hint = text('请保存工作并退出目标应用后重试。', 'Quit the app after saving your work, then try again.')
+    else:
+        hint = text('未能完成全部操作，请刷新列表查看实际结果。',
+                    'Some operations failed. Refresh the list to check the result.')
+    return dict(success=False, appManagement=app_management,
+                output=hint + ('\n\n' + detail if detail else ''))
+
+
 def review(channel, action):
     items = channel.read('packages')['items']
     brew = brew_path()
@@ -134,12 +163,14 @@ def review(channel, action):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(text('操作超时，请刷新软件列表。', 'Timed out. Refresh the list.'))
-                status = run(argv, env=dict(queries.env, NONINTERACTIVE='1',
-                                           HOMEBREW_NO_INSTALL_CLEANUP='1'), timeout=remaining).returncode
-                if status:
+                try:
+                    status = run(argv, env=dict(queries.env, NONINTERACTIVE='1',
+                                               HOMEBREW_NO_INSTALL_CLEANUP='1'), timeout=remaining).returncode
                     detail = channel.output()
-                    message = text('未能完成全部操作，请刷新列表查看实际结果。', 'Some operations failed. Refresh the list to check the result.')
-                    channel.send(dict(success=False, output=message + ('\n\n' + detail if detail else '')))
+                except PermissionError as exc:
+                    status, detail = 1, str(exc)
+                if status:
+                    channel.send(failure_response(detail, cask=argv[2] == '--cask'))
                     return
         finally:
             invalidate_selector_cache()

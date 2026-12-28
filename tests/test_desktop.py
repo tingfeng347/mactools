@@ -349,6 +349,44 @@ echo '{"casks":[{"token":"demo","full_token":"other/tap/demo"}]}'""")
         self.assertEqual(data['checks'][0]['status'], 'FAIL')
         self.assertTrue(any('网络' in r['title'] and r['status'] == 'FAIL' for r in data['checks']))
 
+    def test_failed_upgrade_explains_permissions_without_retrying_or_escalating(self):
+        self.fake_brew(r'''
+case "$1" in
+    outdated) echo '{"formulae":[],"casks":[{"name":"sample","installed_versions":["1"],"current_version":"2"}]}' ;;
+    info) echo '{"formulae":[],"casks":[{"token":"sample","installed":"1"}]}' ;;
+    upgrade)
+        [[ "$NONINTERACTIVE" == 1 && "$*" == "upgrade --cask sample" ]]
+        echo attempt >> "$HOME/attempts"
+        cat "$HOME/problem" >&2
+        exit 1 ;;
+    *) exit 9 ;;
+esac
+''')
+        fake_sudo = self.home / 'sudo'
+        fake_sudo.write_text('#!/bin/sh\ntouch "$HOME/elevated"\n')
+        fake_sudo.chmod(0o700)
+        rows = self.run_bridge('updates')[0]['data']
+        cases = [
+            ('Error: Operation not permitted @ /Applications/Sample.app', 'App Management'),
+            ('Error: Permission denied @ /Applications/Sample.app', 'App Management'),
+            ('Error: Permission denied @ /opt/homebrew/Cellar/sample', 'write access'),
+            ('sudo: a terminal is required to read the password', 'administrator'),
+            ('Not authorized to send Apple events to Sample. (-1743)', 'Automation'),
+            ('Please quit Sample before updating', 'Quit the app'),
+            ('Error: Download failed', 'Refresh the list'),
+        ]
+        for index, (error, hint) in enumerate(cases, 1):
+            with self.subTest(error=error):
+                (self.home / 'problem').write_text(error)
+                _, reply = self.run_bridge('packages', 'update', commands=[
+                    dict(command='packages', items=rows), dict(command='apply')])
+                self.assertFalse(reply['data']['success'])
+                self.assertIn(hint, reply['data']['output'])
+                self.assertEqual(reply['data'].get('appManagement', False), hint == 'App Management')
+                self.assertIn(error, reply['data']['output'])
+                self.assertEqual(len((self.home / 'attempts').read_text().splitlines()), index)
+                self.assertFalse((self.home / 'elevated').exists())
+
     def test_offline_updates(self):
         self.fake_brew('''[[ "$1" == outdated && "$2" == --json=v2 ]]
 echo '{"formulae":[{"name":"item","installed_versions":["1.0"],"current_version":"2.0"}],"casks":[]}'
