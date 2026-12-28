@@ -1,19 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>MacTools · 蓝匣</title>
   <defs>
-    <linearGradient id="metal" x1="0" y1="0" x2="0.25" y2="1">
-      <stop stop-color="#ffffff"/><stop offset="1" stop-color="#dadce1"/>
+    <linearGradient id="steel" x2="0" y2="1">
+      <stop stop-color="#395884"/>
+      <stop offset="1" stop-color="#102b55"/>
     </linearGradient>
-    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
-      <stop stop-color="#363941"/><stop offset="1" stop-color="#17181d"/>
+    <linearGradient id="lid" x1=".28" x2=".47" y2="1">
+      <stop stop-color="#86bbff"/>
+      <stop offset=".16" stop-color="#609efd"/>
+      <stop offset="1" stop-color="#2765df"/>
     </linearGradient>
-    <linearGradient id="pulse">
-      <stop stop-color="#6dc6ff"/><stop offset=".52" stop-color="#789bff"/><stop offset="1" stop-color="#c9a1ff"/>
+    <linearGradient id="base" x1=".25" x2=".62" y2="1">
+      <stop stop-color="#3678ea"/>
+      <stop offset=".48" stop-color="#275ad2"/>
+      <stop offset="1" stop-color="#1b3c94"/>
+    </linearGradient>
+    <linearGradient id="latch" x2="0" y2="1">
+      <stop stop-color="#ffdb85"/>
+      <stop offset=".32" stop-color="#ffb247"/>
+      <stop offset="1" stop-color="#ff8128"/>
+    </linearGradient>
+    <linearGradient id="shine" x2="1" y2=".06">
+      <stop stop-color="#fff" stop-opacity=".02"/>
+      <stop offset=".5" stop-color="#fff" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".03"/>
     </linearGradient>
   </defs>
-  <rect x="99" y="105" width="826" height="826" rx="196" fill="#babdc4"/>
-  <rect x="99" y="93" width="826" height="826" rx="196" fill="url(#metal)"/>
-  <rect x="178" y="174" width="668" height="668" rx="131" fill="url(#glass)"/>
-  <path d="M258 594h73l87-230 95 293 95-241 87 178h71"
-        fill="none" stroke="url(#pulse)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="733" cy="288" r="32" fill="#ffa876"/>
+  <!-- Bent metal handle and enamel shell. -->
+  <path d="M337 292V194Q337 119 414 119H610Q687 119 687 194V292" fill="none" stroke="#172f56" stroke-width="82"/>
+  <path d="M337 267V185Q337 110 414 110H610Q687 110 687 185V267" fill="none" stroke="url(#steel)" stroke-width="74"/>
+  <path d="M308 207V188Q308 81 414 81H610Q716 81 716 188V207" fill="none" stroke="#adc9ed" stroke-opacity=".48" stroke-width="7"/>
+  <rect x="88" y="223" width="848" height="690" rx="177" fill="#122c6b"/>
+  <path d="M88 509V397Q88 212 275 212H749Q936 212 936 397V509Z" fill="url(#lid)"/>
+  <path d="M100 425V398Q100 225 275 225H749Q924 225 924 398V425" fill="none" stroke="#fff" stroke-width="7" stroke-opacity=".44"/>
+  <path d="M88 534H936V713Q936 896 747 896H277Q88 896 88 713Z" fill="url(#base)"/>
+  <path d="M92 539H932" fill="none" stroke="#82b4ff" stroke-width="9" stroke-opacity=".8"/>
+  <path d="M101 496H923" fill="none" stroke="url(#shine)" stroke-width="10"/>
+  <!-- A single chunky M-shaped tool handle on the lid. -->
+  <path d="M315 430L377 329Q386 314 401 326L495 397Q512 410 529 397L623 326Q638 314 647 329L709 430"
+        fill="none" stroke="#173e96" stroke-opacity=".4" stroke-width="61" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M315 420L377 319Q386 304 401 316L495 387Q512 400 529 387L623 316Q638 304 647 319L709 420"
+        fill="none" stroke="#f6f9ff" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="421" y="473" width="182" height="210" rx="52" fill="#123a94" opacity=".6"/>
+  <rect x="429" y="458" width="166" height="204" rx="43" fill="#9e471e"/>
+  <rect x="429" y="455" width="166" height="191" rx="43" fill="url(#latch)"/>
+  <path d="M442 512V500Q442 467 474 467H550Q582 467 582 500V512" fill="none" stroke="#ffedbf" stroke-width="7" stroke-opacity=".9"/>
+  <rect x="472" y="556" width="80" height="29" rx="14.5" fill="#ffcf77"/>
+  <rect x="472" y="550" width="80" height="29" rx="14.5" fill="#7c381c"/>
+  <path d="M123 714Q125 857 278 857H746Q899 857 901 714" stroke="#87baff" stroke-opacity=".19" stroke-width="6" fill="none"/>
 </svg>
