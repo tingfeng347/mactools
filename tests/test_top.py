@@ -492,23 +492,35 @@ class TerminalMonitor(unittest.TestCase):
     def test_cancel_then_confirm_signal_on_test_child(self):
         for key, sig in (('k', signal.SIGTERM), ('K', signal.SIGKILL)):
             with self.subTest(signal=sig):
-                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+                # The search is a substring match across PID, name and argv.
+                # A bare numeric PID can also match unrelated command lines.
+                marker = 'ma-test-child-' + os.urandom(12).hex()
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', marker])
                 def cleanup(child=child):
                     if child.poll() is None:
                         child.kill()
                     child.wait(timeout=3)
                 self.addCleanup(cleanup)
-                terminal = self.terminal('--search', str(child.pid), '--sort', 'pid')
+                terminal = self.terminal('--search', marker, '--sort', 'pid')
+                terminal.until(str(child.pid))
                 # Ascending PID puts our older disposable child before the monitor.
                 terminal.send('p\x1bOH')
                 time.sleep(0.1)
-                terminal.send(key)
-                terminal.until('SIGTERM' if key == 'k' else 'SIGKILL')
+
+                def preview_child():
+                    terminal.send(key)
+                    terminal.until('SIGTERM (15)' if key == 'k' else 'SIGKILL (9)')
+                    # Never confirm a signal unless this modal identifies the
+                    # live child owned by this test, even if sort order changes.
+                    self.assertTrue(f'PID {child.pid} '.encode() in terminal.buffer,
+                                    'Refusing to signal an unverified process')
+                    self.assertIsNone(child.poll())
+
+                preview_child()
                 terminal.send('n')
                 time.sleep(0.1)
                 self.assertIsNone(child.poll())
-                terminal.send(key)
-                terminal.until('SIGTERM' if key == 'k' else 'SIGKILL')
+                preview_child()
                 terminal.send('y')
                 # Keep consuming terminal output while the UI handles the key.
                 deadline = time.monotonic() + 4
