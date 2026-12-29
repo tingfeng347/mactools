@@ -35,7 +35,7 @@ struct Dashboard: View {
                         Rule().padding(.leading, 58)
                         shortcut(.clean, "paintbrush.fill", colors.violet, lang("系统清理", "Cleanup"), cleanupLabel)
                         Rule().padding(.leading, 58)
-                        shortcut(.tools, "stethoscope", colors.orange, lang("环境诊断", "Diagnostics"), diagnosisLabel)
+                        shortcut(.tools, "folder.badge.magnifyingglass", colors.orange, lang("实用工具", "Tools"), toolsLabel)
                     }
                     .frame(height: compact ? 128 : 146)
                     .background(colors.grouped, in: RoundedRectangle(cornerRadius: 12))
@@ -57,12 +57,9 @@ struct Dashboard: View {
         return lang("上次扫描 ", "Last scan ") + Metric.size(size)
     }
 
-    private var diagnosisLabel: String {
-        guard let result = model.lastCheck else { return lang("检查环境", "Inspect system") }
-        if let count = result.checks?.filter(\.needsAttention).count, count > 0 {
-            return lang("\(count) 项需要处理", count == 1 ? "1 needs attention" : "\(count) need attention")
-        }
-        return result.success ? lang("检查完成", "Check completed") : lang("查看结果", "See report")
+    private var toolsLabel: String {
+        if model.awake.until != nil { return lang("正在保持唤醒", "Keeping Mac awake") }
+        return lang("查找大文件和重复文件", "Large files and duplicates")
     }
 
     private func shortcut(_ page: Page, _ symbol: String, _ tint: Color,

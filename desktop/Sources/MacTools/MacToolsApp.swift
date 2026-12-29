@@ -39,6 +39,7 @@ private final class DesktopDelegate: NSObject, NSApplicationDelegate {
             NSSound.beep()
             return .terminateCancel
         }
+        model?.awake.stop()
         return .terminateNow
     }
 }

@@ -4,6 +4,7 @@ import SwiftUI
 final class DesktopModel {
     let preferences: Preferences
     let monitor = MonitorModel()
+    let awake = AwakeTimer()
     private(set) var page: Page
     private(set) var refresh = 0
     var language: Language { preferences.language.resolved() }
@@ -12,7 +13,6 @@ final class DesktopModel {
     var lastUpdate: UpdateBatch? { queue.current ?? queue.recent.first }
     var updating: Bool { queue.current != nil }
     var busy: Bool { applying || updating }
-    var terminalError: String?
     var updates: [SoftwareUpdate]?
     var lastCheck: ActionResult?
     var lastCheckDate: Date?
@@ -40,23 +40,6 @@ final class DesktopModel {
         updates = nil
         scannedSize = nil
         lastCheck = nil
-    }
-
-    func terminal(_ arguments: [String]) {
-        guard !updating else {
-            terminalError = language("请等软件更新完成后再使用高级工具。", "Wait for the update to finish before using advanced tools.")
-            return
-        }
-        do {
-            try Bridge.openTerminal(arguments) { [weak self] message in
-                self?.terminalError = message
-            }
-            if let action = arguments.first, ["install", "update", "remove", "clean", "optimize", "ai", "mirror"].contains(action) {
-                invalidateInventory()
-            }
-        } catch {
-            terminalError = error.localizedDescription
-        }
     }
 
     var live: Bool { page == .dashboard || page == .monitor }
@@ -89,13 +72,6 @@ struct DesktopView: View {
             }
             .onChange(of: model.language) {
                 model.lastCheck = nil
-            }
-            .alert(model.language("无法打开终端", "Cannot open Terminal"), isPresented: Binding(
-                get: { model.terminalError != nil }, set: { if !$0 { model.terminalError = nil } }
-            )) {
-                Button(model.language("好", "OK"), role: .cancel) {}
-            } message: {
-                Text(model.terminalError ?? "")
             }
             .environment(model)
             .environment(\.language, model.language)
@@ -221,8 +197,11 @@ private struct NavigationRail: View {
                         .font(.system(size: 17, weight: .medium)).frame(width: 21)
                     Text(page.title(lang)).font(.system(size: 15, weight: selected ? .semibold : .medium))
                         .minimumScaleFactor(0.88)
-                    Spacer(minLength: 0)
-                    if page == .software, let count = model.updates?.count, count > 0 {
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if page == .tools, model.awake.until != nil {
+                        Image(systemName: "cup.and.saucer.fill").font(.callout)
+                            .accessibilityLabel(lang("正在保持唤醒", "Keeping Mac awake"))
+                    } else if page == .software, let count = model.updates?.count, count > 0 {
                         Text(String(count)).fontWeight(.semibold).monospacedDigit().foregroundStyle(colors.secondary)
                     }
                 }

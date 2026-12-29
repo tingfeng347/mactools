@@ -53,7 +53,13 @@ import Testing
     } catch is CancellationError {}
 }
 
-@Test @MainActor func terminalRejectsArbitraryArguments() {
-    #expect(throws: BridgeError.self) { try Bridge.openTerminal(["update", "--yes"]) }
-    #expect(throws: BridgeError.self) { try Bridge.openTerminal(["ai status"]) }
+@Test @MainActor func terminalRejectsArbitraryArguments() async {
+    let source = Bridge(language: "en")
+    defer { source.cancel() }
+    for args in [["terminal", "update", "--yes"], ["ai status"]] {
+        do {
+            _ = try await source.request(args, as: ActionResult.self)
+            Issue.record("Unexpected bridge operation")
+        } catch { #expect(error is BridgeError) }
+    }
 }

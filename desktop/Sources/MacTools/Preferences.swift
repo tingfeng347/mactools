@@ -12,7 +12,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .uninstall: language("应用卸载", "Uninstall")
         case .clean: language("系统清理", "Cleanup")
         case .software: language("软件管理", "Software")
-        case .tools: language("工具", "Tools")
+        case .tools: language("实用工具", "Tools")
         case .settings: language("设置", "Settings")
         }
     }

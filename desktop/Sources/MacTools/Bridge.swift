@@ -1,4 +1,3 @@
-import AppKit
 import Darwin
 import Foundation
 import os
@@ -85,38 +84,6 @@ final class Bridge {
         return AsyncThrowingStream(unfolding: { try await session.receive(as: type) })
     }
 
-    // All Terminal actions are fixed commands. Never interpret a package name,
-    // file path or another string received from the child as a shell command.
-    static func openTerminal(_ args: [String],
-                             onFailure: @escaping @MainActor @Sendable (String) -> Void = { _ in }) throws {
-        let commands = [["install"], ["update"], ["doctor"], ["remove"], ["clean"], ["optimize"],
-                        ["mirror"], ["ai"], ["ai", "status"], ["top"], ["--help"]]
-        guard commands.contains(args), !BridgeChild.testing else {
-            throw BridgeError(message: "终端操作不可用 / Terminal action unavailable")
-        }
-        let cli = BridgeChild.resources.appendingPathComponent("bin/ma")
-        guard FileManager.default.isExecutableFile(atPath: cli.path),
-              let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
-        else { throw BridgeError(message: "找不到 ma 或终端 / Cannot find ma or Terminal") }
-        let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("MacTools-\(UUID().uuidString).command")
-        let escaped = cli.path.replacingOccurrences(of: "'", with: "'\\''")
-        let script = "#!/bin/bash\n/bin/rm -f -- \"$0\"\nexec '\(escaped)' \(args.joined(separator: " "))\n"
-        try Data(script.utf8).write(to: file, options: .withoutOverwriting)
-        do {
-            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
-            NSWorkspace.shared.open([file], withApplicationAt: terminal, configuration: .init()) { _, error in
-                if let error {
-                    try? FileManager.default.removeItem(at: file)
-                    let message = error.localizedDescription
-                    Task { @MainActor in onFailure(message) }
-                }
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: file)
-            throw error
-        }
-    }
 }
 
 private struct Reply<Value: Decodable>: Decodable {
@@ -140,14 +107,6 @@ private final class BridgeChild: Sendable {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    static var testing: Bool {
-        #if DEBUG
-        return ProcessInfo.processInfo.environment["MACTOOLS_TEST_BRIDGE"] != nil
-        #else
-        return false
-        #endif
-    }
-
     init(_ args: [String], language: String) throws {
         let english = language == "en"
         timeoutError = BridgeError(message: english
@@ -156,6 +115,7 @@ private final class BridgeChild: Sendable {
         switch args.first {
         case "monitor": readTimeout = .seconds(75)
         case "uninstall": readTimeout = .seconds(300)
+        case "files": readTimeout = .seconds(1800)
         case "doctor": readTimeout = .seconds(150)
         case "estimate", "clean": readTimeout = .seconds(max(90, 35 * args.count))
         default: readTimeout = .seconds(60)
