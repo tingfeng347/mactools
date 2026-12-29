@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [CLI guide](../docs/USAGE.en.md)
 
-The SwiftUI app provides Overview, Monitor, Uninstall and Clean. These native window captures use isolated demo data. When you run the app, it reads your Mac’s hardware and usage.
+The SwiftUI app includes Overview, Monitor, Software, Uninstall, Cleanup, Tools and Settings. These native window captures use isolated demo data. The app reads your Mac’s hardware and usage when you run it.
 
 | Light | Dark |
 | --- | --- |
@@ -31,28 +31,32 @@ In Settings, pick a preview for System, Light or Dark. Set the language to Syste
 
 - **Overview** shows up to one minute of CPU history, current GPU load and network rates, memory and disk use. A dash indicates an unavailable measurement, including rates during warm-up. Shortcuts reflect the latest checks in the current session.
 - **Monitor** keeps the process list in place while switching between CPU, memory, disk and network charts. Disk and network rates refer to the sampled device or interface. It supports pause, search by name, PID or user, sortable columns and process details. Command lines are read on demand. Quit and Force Quit recheck the PID and start time. Force Quit can lose unsaved work.
-- **Uninstall** checks the local app bundle by default. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
-- **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review the plan before confirming. Some actions cannot be undone.
-- **Software** lets you start a single update with the button on its row. Check multiple rows or select all filtered results for a batch. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install. Select a result for details, then review one installation or add it to a list. The list survives returning from compact details. Use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
-- **Tools** checks Homebrew, caches and connectivity. AI clients, mirrors and optimization appear under Advanced tools and require explicit confirmation to open Terminal. Issues appear first. Expand the report for details or open the in-app guide.
+- **Uninstall** checks the local app bundle by default and confirms removal inline. Enable Scan leftovers to search external volumes, other installations and app data. Expand a group to review paths. Personal data starts unchecked. Expand the list of kept paths to see excluded items such as symbolic links or unreadable directories. If the app or a selected file fails verification, the plan stops. Open Error details to inspect the reason and retry. Save work before confirming because the app may be forced to quit. Homebrew manages removals of its casks. The existing engine moves other eligible apps to the Trash.
+- **Clean** starts with common caches. Turn on Extended scan for additional categories including Trash, Downloads and containers. Changing scope clears the selection. Sizes describe the current contents. Savings vary and unknown sizes remain unavailable. Review selected categories before confirming. Expand details if needed. Some actions cannot be undone.
+- **Software** lets you start a single update with the button on its row. Check multiple rows or select all filtered results for a batch. Searches preserve selections. Use Show selected to check the entire batch. Changing tabs or refreshing clears the selection. Search the Homebrew catalog under Install. Select a result for details or click Install directly. The list survives returning from compact details. Use Installed to remove Homebrew packages. Other apps are managed in Uninstall.
+- **Tools** lets you select a folder to look for large files and identical copies. Click Show in Finder to locate any result. Nothing is moved or deleted. The large file threshold starts at 100 MB and can be changed in the results. Keep awake runs for 15, 30, 60 or 120 minutes and continues across pages. Stop it early or quit to release it. If software installs or updates fail, check the connection and software list on demand. Expand the report for details.
 
 | Select updates | Search the catalog |
 | --- | --- |
 | ![Select packages](../docs/images/desktop/software-updates.png) | ![Search packages](../docs/images/desktop/software-install.png) |
 
-Review and confirm installs and removals in the window. Update buttons submit work immediately. Names, sources and available version information are checked again before execution. Only Homebrew updates appear here. Installed apps use local icons when available, with category icons as fallbacks. Homebrew may also handle dependencies. A failed batch can leave earlier groups completed, so refresh and check the list before retrying.
+Click Install on a search result to start in the background, or click a name to inspect details and add it to a list. Use Install selected for a batch. Removals still require confirmation. Homebrew provides update information and may also install dependencies. Installed apps use local icons when available, with category icons as fallbacks. If a batch fails, check which items finished before retrying.
 
 | Dark mode | Compact layout |
 | --- | --- |
 | ![Updates in dark mode](../docs/images/desktop/software-dark.png) | ![Compact updates](../docs/images/desktop/software-compact.png) |
 
-[Example diagnostic results](../docs/images/desktop/tools-light.png)
+| Tools | Duplicate files |
+| --- | --- |
+| ![Tools](../docs/images/desktop/tools-light.png) | ![Duplicate files](../docs/images/desktop/duplicates.png) |
 
-## Background updates
+The matching commands are `ma files large DIR`, `ma files duplicates DIR` and `ma awake 30`. See [Find files and keep your Mac awake](../docs/USAGE.en.md#find-files-and-keep-your-mac-awake).
 
-Click Update on a row or Update selected for a batch. Updates go directly to the background queue without a second prompt. Batches run in order and recheck package identity and versions before starting. If a batch fails, the queue continues.
+## Background installs and updates
 
-While an update runs, use Update or Update selected as usual. Submitted packages show Queued or Updating. Select all excludes running and queued items. The top-right indicator shows progress, lets you remove waiting batches and lists the latest ten results for this session. Keep MacTools running. You can navigate and minimize the window while waiting. Installs, removals and cleanup must wait until the queue finishes.
+Install and Update submit work directly to the background queue. Batches run in order and recheck package identity and available versions before starting. Later batches continue if an earlier one fails.
+
+Keep choosing other installs and updates while tasks run. Select all excludes running and queued items. Use the top-right progress button to cancel waiting batches or see the latest ten results for this session. Keep MacTools running. You can change pages or minimize the window. Removals and cleanup must wait for the queue to finish.
 
 ![Update queue](../docs/images/desktop/update-queue.png)
 
@@ -64,19 +68,18 @@ Results appear only in the app, without system notification permission. macOS ma
 
 Both options reset when you leave the page. Extended scans and actual operations may trigger macOS permission prompts. Basic scans do not require granting Full Disk Access in advance.
 
-A dedicated Python process owns each preview. Dismissing a preview, leaving a page or quitting discards any unconfirmed plan. Uninstall rechecks the app, ownership and selected paths. Clean uses the reviewed commands and plan objects. The window blocks duplicate submissions and dismissal while applying a plan. Actions that require interactive authorization must be selected and confirmed again in Terminal. The app never collects administrator passwords.
+A dedicated Python process owns each preview. Dismissing a preview, leaving a page or quitting discards any unconfirmed plan. Uninstall rechecks the app, ownership and selected paths. Clean uses the reviewed commands and plan objects. The window blocks duplicate submissions and dismissal while applying a plan. Cleanup requiring interactive authorization is available only in the CLI. The app never opens Terminal or collects administrator passwords.
 
 macOS may request Automation access to quit selected apps or ask Finder to move them to the Trash. The app includes [localized usage descriptions](Resources/Info.plist) for [Apple events](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription). If access is denied or an operation fails, refresh to check the current state before retrying.
 
 ## Development
 
 ```bash
-scripts/test_desktop.sh
-python3 -m unittest discover -s tests -v
+scripts/test_macos.sh
 scripts/build_desktop.sh debug
 desktop/.build/MacTools.app/Contents/MacOS/MacTools --page dashboard --language en --appearance dark
 ```
 
-The complete CLI suite also uses fzf and fish. Available launch pages are `dashboard`, `monitor`, `uninstall`, `clean`, `software`, `tools` and `settings`. Language or appearance overrides disable preference writes for the preview. Only Debug builds support an absolute `MACTOOLS_TEST_BRIDGE` path to a trusted test script. This mode disables Terminal launches.
+See the [local test guide](../docs/USAGE.en.md#development-and-validation) for dependencies and optional release checks. Run `scripts/test_desktop.sh` for Swift tests alone. Available launch pages are `dashboard`, `monitor`, `uninstall`, `clean`, `software`, `tools` and `settings`. Language or appearance overrides disable preference writes for the preview. Only Debug builds support an absolute `MACTOOLS_TEST_BRIDGE` path to a trusted test script.
 
 The [bridge](Bridge/mactools_desktop.py) exchanges newline-delimited JSON over dedicated descriptors, separate from command output. [Swift tests](Tests/MacToolsTests) and [Python tests](../tests/test_desktop.py) cover selection, review, cancellation, errors and read-only sampling. Follow the [repository test policy](../docs/SPEC.md) for operations that change system state.

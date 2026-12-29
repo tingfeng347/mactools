@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml"><img src="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/tingfeng347/mactools"><img src="https://img.shields.io/badge/macOS-Intel%20%7C%20Apple%20Silicon-111827" alt="macOS: Intel and Apple Silicon"></a>
   <a href="https://brew.sh/"><img src="https://img.shields.io/badge/Homebrew-supported-FBB040?logo=homebrew&amp;logoColor=white" alt="Homebrew supported"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.9+"></a>
@@ -99,6 +98,8 @@ bash uninstall.sh
 | 查看并更新软件 | `ma update` | `macu` |
 | 环境、缓存和连通性检查 | `ma doctor` | `macd` |
 | 预览并清理空间 | `ma clean` | `macc` |
+| 查找大文件或重复文件 | `ma files large 目录` / `ma files duplicates 目录` | — |
+| 保持 Mac 唤醒 30 分钟 | `ma awake 30` | — |
 | 刷新缓存与服务、系统优化 | `ma optimize` | `maco` |
 | 镜像源测速、切换和恢复 | `ma mirror` | `macm` |
 | AI 编程工具管理 | `ma ai` | `maca` |
@@ -111,6 +112,7 @@ bash uninstall.sh
 - [使用说明](docs/USAGE.md)：安装细节、搜索与选择、卸载与残留、清理范围、系统优化、镜像源、AI 工具、Shell 补全
 - [实时监控](docs/TOP.md)：快捷键、过滤、指标口径与性能验证
 - [功能规格](docs/SPEC.md)
+- [在本机 Mac 上运行测试](docs/USAGE.md#开发与验证)
 - [Mole 接入说明](docs/MOLE.md)
 - [审查报告](docs/REVIEW.md)
 

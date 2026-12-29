@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml"><img src="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/tingfeng347/mactools"><img src="https://img.shields.io/badge/macOS-Intel%20%7C%20Apple%20Silicon-111827" alt="macOS: Intel and Apple Silicon"></a>
   <a href="https://brew.sh/"><img src="https://img.shields.io/badge/Homebrew-supported-FBB040?logo=homebrew&amp;logoColor=white" alt="Homebrew supported"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.9+"></a>
@@ -99,6 +98,8 @@ Keep `.mactools-install.json` in the install directory. Check conflicts with `ba
 | List and install updates | `ma update` | `macu` |
 | Check environment, caches, and connectivity | `ma doctor` | `macd` |
 | Preview and reclaim space | `ma clean` | `macc` |
+| Find large or duplicate files in a folder | `ma files large DIR` / `ma files duplicates DIR` | — |
+| Keep your Mac awake for 30 minutes | `ma awake 30` | — |
 | Refresh caches and services, system optimization | `ma optimize` | `maco` |
 | Benchmark, switch, and restore mirrors | `ma mirror` | `macm` |
 | Manage AI coding tools | `ma ai` | `maca` |
@@ -111,6 +112,7 @@ Run `ma --help` or `ma help <command>` for options.
 - [Usage guide](docs/USAGE.en.md): install details, search and selection, removal and leftovers, cleanup scopes, optimization, mirrors, AI tools, shell completion
 - [Live monitoring](docs/TOP.md): shortcuts, filters, metric definitions, and performance verification
 - [Functional specification](docs/SPEC.md)
+- [Run tests on your Mac](docs/USAGE.en.md#development-and-validation)
 - [Mole integration notes](docs/MOLE.md)
 - [Review report](docs/REVIEW.md)
 
