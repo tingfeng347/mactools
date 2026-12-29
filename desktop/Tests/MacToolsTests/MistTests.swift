@@ -7,6 +7,8 @@ import Testing
     let light = Palette(dark: false, highContrast: false)
     #expect(light.sidebar == Color(rgb: 0xF6F6F6))
     #expect(light.background == Color(rgb: 0xFBFBFA))
+    #expect(light.notice == Color(rgb: 0xFFFFFF))
+    #expect(Palette(dark: true, highContrast: false).notice == Color(rgb: 0x2C2C2E))
     #expect(light.selection == Color(rgb: 0xE6EAF2))
     #expect(light.checked == Color(rgb: 0xEFF3FA))
     for p in [light, Palette(dark: true, highContrast: false)] {

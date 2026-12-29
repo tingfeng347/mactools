@@ -93,8 +93,7 @@ struct SettingsPage: View {
         }
         .padding(.horizontal, 14)
         .frame(width: 320, height: 56)
-        .background(colors.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(colors.divider, lineWidth: 0.5) }
+        .background { NoticeSurface() }
         .accessibilityIdentifier("settings.notificationPreview")
     }
 

@@ -97,6 +97,18 @@ struct UpdateControl: View {
     }
 }
 
+struct NoticeSurface: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        shape.fill(colors.notice)
+            .overlay { shape.strokeBorder(colors.divider, lineWidth: 1 / scale) }
+            .shadow(color: .black.opacity(colors.dark ? 0.22 : 0.08), radius: 8, y: 3)
+    }
+}
+
 struct UpdateBanner: View {
     let model: DesktopModel
     let job: UpdateBatch
@@ -132,9 +144,7 @@ struct UpdateBanner: View {
         }
         .buttonStyle(.plain)
         .padding(15).frame(width: 330)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(colors.divider) }
-        .shadow(color: .black.opacity(0.13), radius: 10, y: 4)
+        .background { NoticeSurface() }
         .task(id: phase) {
             guard phase == .active else { return }
             try? await Task.sleep(for: .seconds(success ? 6 : 12))

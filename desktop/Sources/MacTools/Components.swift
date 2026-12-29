@@ -25,6 +25,7 @@ struct Palette {
     }
 
     var background: Color { surface(0xFBFBFA, 0x19191B) }
+    var notice: Color { surface(0xFFFFFF, 0x2C2C2E) }
     var sidebar: Color { surface(0xF6F6F6, 0x272729) }
     var navText: Color { Color(rgb: dark ? 0x93CFFF : 0x225BAB) }
     var viewed: Color { Color(rgb: dark ? 0x36363B : 0xECEEF2) }
