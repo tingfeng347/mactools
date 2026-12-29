@@ -135,6 +135,8 @@ curl -fsSL https://raw.githubusercontent.com/tingfeng347/mactools/main/uninstall
 | 查看并更新软件 | `ma update` | `macu` |
 | 环境、缓存和连通性检查 | `ma doctor` | `macd` |
 | 预览并清理空间 | `ma clean` | `macc` |
+| 查找大文件或重复文件 | `ma files large 目录` / `ma files duplicates 目录` | — |
+| 保持 Mac 唤醒 30 分钟 | `ma awake 30` | — |
 | 刷新缓存与服务、系统优化 | `ma optimize` | `maco` |
 | 镜像源测速、切换和恢复 | `ma mirror` | `macm` |
 | AI 编程工具管理 | `ma ai` | `maca` |
@@ -221,6 +223,22 @@ macu --refresh-index        # 先确认并执行 brew update，再查看更新
 包查询默认每项超时 15 秒，可用 `--timeout 30` 调整。应用详情只读取基本信息；按 Enter 后才扫描残留，默认每个应用最多 120 秒，多选时累加，可用 `macr --scan-timeout 240` 调整。扫描超时会取消计划，不执行卸载。仅显式 `ma update --refresh-index` 会刷新 Homebrew 索引；它不能与 `--list` / `--dry-run` 组合。
 
 Cask 的已安装版本优先采用应用自身的版本，无法读取时回退到 Homebrew 安装记录。详情分别列出当前版本、Homebrew 安装记录、Homebrew 可用版本和 tap 来源。应用自更新后，`macu` 会跳过能明确判定为相同或较旧的 Homebrew 版本；带构建号时也会核对构建号，无法可靠比较的格式继续沿用 Homebrew 的更新判断。这里的可用版本属于 Homebrew 渠道，可能落后于应用内更新。
+
+## 查找文件与保持唤醒
+
+```bash
+ma files large ~/Downloads
+ma files large ~/Downloads --min-size 500MB --limit 20
+ma files duplicates ~/Pictures
+ma files duplicates ~/Pictures --min-size 1MB --json
+ma awake 30
+```
+
+[文件查找](../bin/mactools_tools.py)与桌面版共用扫描逻辑。请明确指定一个文件夹，查找过程中不会移动或删除文件。大文件默认从 100 MB 起算。重复文件按内容比较，文件名不同也能找出副本，空文件不计入。副本合计按文件逻辑大小计算，实际可释放空间可能不同。
+
+`--min-size` 支持正整数字节数和 B、KB、MB、GB、TB，按十进制换算。默认按大小显示前 100 项，`--limit` 可设为 1 到 500。每组重复文件最多列出 20 条路径，同时显示整组数量。扫描跳过隐藏项、常见应用和文档包、软链接、标记为未下载的云端占位文件及其他卷，同一文件的硬链接只算一次。目录过大或层级过深时会注明结果不完整，可以选择其中的子文件夹重新查找。
+
+`ma awake` 默认 30 分钟，可设为 1 到 1440 分钟。按 Ctrl+C 可提前结束。它仅防止 Mac 因闲置自动休眠，屏幕仍可关闭。合盖或手动休眠可能中断下载。这些命令无需 Homebrew。
 
 ## 诊断与清理
 
@@ -410,13 +428,17 @@ ma completion fish | source
 
 ## 开发与验证
 
-功能范围与开发契约见 [功能规格](SPEC.md)，初次集成审查记录见 [审查报告](REVIEW.md)。
+测试在本机 Mac 上运行。请先准备 Python 3.9 或更高版本、Swift 6 工具链、fzf、fish 和 zsh。从仓库根目录运行[本机测试脚本](../scripts/test_macos.sh)。
 
 ```bash
-python3 -m unittest discover -s tests -v
+scripts/test_macos.sh
 ```
 
-测试使用临时目录、假包管理器、本地 HTTP 服务和伪终端；不会安装、更新或卸载宿主机上的实际软件。本地回归检查覆盖真实 fzf 的名称过滤和清理绑定。CI 在 macOS 和 Linux 上分别验证 Python 3.9 / 3.13，安装器生命周期测试仅在 macOS 运行；远端结果见顶部 CI 徽章。
+脚本依次检查 Bash 语法、运行 Python 测试和 Swift 测试。测试使用临时目录、模拟包管理器、本地 HTTP 服务和伪终端。脚本不会安装依赖或改动已安装的软件。
+
+运行 `scripts/test_macos.sh --release` 还会重新构建 `desktop/.build/MacTools.app`，验证签名、内置命令和桌面接口。首次构建可能需要下载 Python 运行时。只测命令行可用 `python3 -m unittest discover -s tests -v`，只测 Swift 可用 `scripts/test_desktop.sh`。
+
+功能范围与开发契约见 [功能规格](SPEC.md)，初次集成审查记录见 [审查报告](REVIEW.md)。
 
 macOS 适配依据：[Homebrew 命令文档](https://docs.brew.sh/Manpage)、[Homebrew JSON 接口](https://docs.brew.sh/Querying-Brew)、[清华 bottle 镜像](https://mirrors.tuna.tsinghua.edu.cn/help/homebrew-bottles/)、[中科大 bottle 镜像](https://mirrors.ustc.edu.cn/help/homebrew-bottles.html)。
 

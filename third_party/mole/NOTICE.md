@@ -38,6 +38,13 @@ Changes made by the mactools contributors on 2026-10-20:
   Administrative commands are restricted to the selected task and acquire
   credentials only when an approved operation actually needs them.
 
+On 2026-12-27 mactools added a desktop-only manual selection mode to
+the app adapter. It snapshots candidates separately, excludes unverifiable
+paths and rechecks the selected files before confirmation. In
+`lib/uninstall/batch.sh`, path formatting falls back to sequential output
+if a temporary worker directory cannot be created. The directory helper
+in `lib/core/base.sh` preserves the exit status of `mktemp` to propagate interrupts.
+
 On 2026-12-26 mactools backported parts of Mole V1.78.0
 (`4dd5c5a7cd04e9e3d9f1d7a4c912fc546a0b938b`) for app removal.
 The personal-data policy in `lib/uninstall/review.sh` selects app-owned
@@ -55,3 +62,10 @@ revision above.
 Rebuild the reproducible bundled source with `python3 scripts/build_mole_bundle.py`.
 The bundle's checksum is embedded in `bin/mactools_mole.py` and checked by both
 the standalone installer and the runtime. No download happens during cleanup.
+
+MacTools desktop limits default application discovery to local installation
+directories. In bundle-only mode the adapter reports other installations as
+unchecked, retaining Mole's shared-data and login-item protections. Expanded
+discovery remains available by explicit selection.
+The desktop basic user-cache scan also skips redirected cache and log entries,
+diagnostic reports and com.apple.* directories before sizing them.

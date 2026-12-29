@@ -220,6 +220,9 @@ _clean_user_log_directory() {
     local -a targets=()
     local entry
     for entry in "$_MOLE_USER_LOG_ROOT"/*; do
+        if [[ "${MOLE_BASIC_SCAN:-0}" == 1 ]]; then
+            [[ -L "$entry" || "$entry" == "$reports" || "${entry##*/}" == com.apple.* ]] && continue
+        fi
         [[ -e "$entry" || -L "$entry" ]] || continue
         if [[ "$_MOLE_USER_LOG_ROOT" == "$HOME/Library/Logs" && "$entry" == "$reports" ]]; then
             # Keep the crash-report directory itself (#1689), including a link.
@@ -266,8 +269,15 @@ clean_user_essentials() {
     fi
     local -a user_cache_targets=()
     local user_cache_target
+    if [[ "${MOLE_BASIC_SCAN:-0}" == 1 && ( -L "$HOME/Library" || -L "$HOME/Library/Caches" ) ]]; then
+        stop_section_spinner
+        return 0
+    fi
     if [[ "$deno_cache_root_valid" == "true" ]]; then
         for user_cache_target in "$HOME/Library/Caches"/*; do
+            if [[ "${MOLE_BASIC_SCAN:-0}" == 1 ]]; then
+                [[ -L "$user_cache_target" || "${user_cache_target##*/}" == com.apple.* ]] && continue
+            fi
             [[ -e "$user_cache_target" || -L "$user_cache_target" ]] || continue
             case "$deno_cache_root" in
                 "$user_cache_target" | "$user_cache_target"/*) continue ;;

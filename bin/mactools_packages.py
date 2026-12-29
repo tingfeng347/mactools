@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import json
 import math
@@ -123,6 +124,29 @@ def cask_app_paths(item):
     return targets
 
 
+def cask_icon_path(item):
+    """Local display hint only. A relative artifact never establishes ownership."""
+    roots = (Path('/Applications'), Path.home() / 'Applications')
+    artifacts = item.get('artifacts')
+    if not isinstance(artifacts, list):
+        return ''
+    for artifact in artifacts:
+        if not isinstance(artifact, dict) or not isinstance(artifact.get('app'), list):
+            continue
+        for value in [artifact.get('target'), *reversed(artifact['app'])]:
+            if isinstance(value, dict):
+                value = value.get('target')
+            if not isinstance(value, str) or not value.endswith('.app') or '\x00' in value:
+                continue
+            path = Path(value)
+            candidates = [root / value for root in roots] if path.name == value else [path]
+            for candidate in candidates:
+                if (candidate.parent in roots and not candidate.parent.is_symlink()
+                        and not candidate.is_symlink() and candidate.is_dir()):
+                    return str(candidate)
+    return ''
+
+
 def app_alias_path():
     return cache_dir() / 'app-casks.json'
 
@@ -136,7 +160,7 @@ def app_name_key(value):
     return key
 
 
-def store_duplicate_casks(queries, casks, timeout):
+def store_duplicate_casks(queries, casks, timeout, *, local_only=False):
     """Map selected cask names to the App Store app that already provides them.
 
     A store build and a Homebrew cask can carry different bundle identifiers
@@ -148,7 +172,8 @@ def store_duplicate_casks(queries, casks, timeout):
         return {}
     try:
         store = {}
-        for app in installed_apps(timeout):
+        apps = installed_apps(timeout, local_only=True) if local_only else installed_apps(timeout)
+        for app in apps:
             if app.store:
                 store.setdefault(app_name_key(app.name), app.name)
     except (OSError, ValueError):
@@ -284,6 +309,31 @@ class Row:
         return cls(parts[0], package_name(parts[1]), parts[2], parts[3])
 
 
+@contextmanager
+def _register_preview_child():
+    """Defer preview cancellation until Popen has returned a trackable child.
+
+    Blocking signals at the OS level would leak the mask into Homebrew.
+    Leave unrelated handlers and background query workers alone.
+    """
+    pending = False
+    saved = {}
+
+    def defer(signum, frame):
+        nonlocal pending
+        pending = True
+
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) is signal.default_int_handler:
+                    saved[sig] = signal.signal(sig, defer)
+        yield lambda: pending
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
 class Queries:
     """Own query processes so leaving fzf also stops outstanding brew requests."""
     def __init__(self, brew, timeout, detached=True):
@@ -296,7 +346,7 @@ class Queries:
         self.cancelled = False
 
     def capture(self, *args):
-        with self.lock:
+        with _register_preview_child() as interrupted, self.lock:
             if self.cancelled:
                 raise BrewError("Query cancelled")
             process = subprocess.Popen([self.brew, *args], stdout=subprocess.PIPE,
@@ -306,6 +356,8 @@ class Queries:
             self.processes.add(process)
         try:
             try:
+                if interrupted():
+                    raise KeyboardInterrupt
                 output, errors = process.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 self._cancel(process)
@@ -459,7 +511,7 @@ def cached_catalog(path, brew):
         return None
 
 
-def json_inventory(queries, action, sources, app_owners=None):
+def json_inventory(queries, action, sources, app_owners=None, *, icons=False):
     arguments = ['outdated', '--json=v2'] if action == 'update' else ['info', '--json=v2', '--installed']
     if len(sources) == 1:
         arguments.append('--' + sources[0])
@@ -504,7 +556,8 @@ def json_inventory(queries, action, sources, app_owners=None):
                 identity = cask_identity(queries.brew, name)
                 for path in cask_app_paths(item):
                     app_owners.setdefault(path, set()).add(identity)
-            result.append(Row(source, name, current, target))
+            icon = cask_icon_path(details) if icons and source == 'cask' else ''
+            result.append(Row(source, name, current, target, app_path=icon))
     return result
 
 
@@ -1412,10 +1465,8 @@ if __name__ == "__main__":
         if sys.argv[1:2] == ['--wait-snapshot']:
             status = wait_snapshot(sys.argv[2], float(sys.argv[3]))
         elif sys.argv[1:2] == ['--preview']:
-            def cancel_preview(signum, frame):
-                raise KeyboardInterrupt
-            signal.signal(signal.SIGTERM, cancel_preview)
-            signal.signal(signal.SIGHUP, cancel_preview)
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
+            signal.signal(signal.SIGHUP, signal.default_int_handler)
             status = preview(sys.argv[2:])
         else:
             status = main(sys.argv[1:])

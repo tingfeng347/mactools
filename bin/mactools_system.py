@@ -23,12 +23,14 @@ def positive(value):
     return number
 
 
-def doctor(args):
+def doctor(args, *, reporter=None):
     failed = False
 
     def report(status, label, started=None, detail=''):
         nonlocal failed
         failed |= status == 'FAIL'
+        if reporter is not None:
+            reporter(status, label)
         elapsed = 0 if started is None else (time.monotonic() - started) * 1000
         print(f'{status:4} {label:28} {elapsed:8.0f}ms {detail}')
 
@@ -329,6 +331,11 @@ def execute_cleanup(args, matches, plans):
         return 0
     if not confirm(text('执行以上清理计划？', 'Apply the cleanup plan above?'), args.yes):
         return 0
+    return apply_cleanup(args, matches, plans)
+
+
+def apply_cleanup(args, matches, plans):
+    """Apply the original commands and plan objects only after confirmation."""
     for _, argv in matches:
         command(argv)
         result = run(argv, timeout=600, env=brew_env())

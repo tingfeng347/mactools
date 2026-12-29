@@ -14,7 +14,7 @@ uninstall_mactools() {
         shift
     done
     [[ "$bin_dir" == /* && "$bin_dir" != / ]] || { echo 'Install directory must be absolute and cannot be /' >&2; return 2; }
-    local files=(ma maci macr macu macd macc maco macm maca mato mactools.py mactools_runtime.py mactools_packages.py mactools_apps.py mactools_system.py mactools_cleanup.py mactools_mole.py mactools_mole.zip mactools_mirror.py mactools_ai.py mactools_optimize.py mactools_top.py mactools_top_native.py mactools_top_ui.py)
+    local files=(ma maci macr macu macd macc maco macm maca mato mactools.py mactools_runtime.py mactools_packages.py mactools_apps.py mactools_system.py mactools_tools.py mactools_cleanup.py mactools_mole.py mactools_mole.zip mactools_mirror.py mactools_ai.py mactools_optimize.py mactools_top.py mactools_top_native.py mactools_top_ui.py)
     python3 - "$bin_dir" "$dry_run" "${files[@]}" <<'PY'
 import fcntl
 import hashlib

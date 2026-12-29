@@ -24,7 +24,7 @@ from mactools_runtime import text
 APP_ID = re.compile(r'app-[0-9a-f]{64}\Z')
 
 
-def _environment():
+def _environment(*, local_only=False):
     env = dict(os.environ)
     # Do not inherit test bypasses, shell initialization hooks, or Mole state.
     for key in list(env):
@@ -34,6 +34,8 @@ def _environment():
     env.update(HOME=str(Path.home().resolve()), HOMEBREW_NO_AUTO_UPDATE='1',
                HOMEBREW_NO_ENV_HINTS='1', HOMEBREW_NO_COLOR='1',
                MACTOOLS_APPS_PYTHON=sys.executable)
+    if local_only:
+        env["MOLE_LOCAL_APPS_ONLY"] = "1"
     return env
 
 
@@ -92,7 +94,7 @@ def _app(path, bundle_id='', name=''):
                _safe_text(bundle_id), store=_store_installed(location))
 
 
-def installed_apps(timeout=15):
+def installed_apps(timeout=15, *, local_only=False):
     """List eligible apps using Mole's discovery policy, without scanning data."""
     with tempfile.TemporaryDirectory(prefix='mactools-app-list-') as temporary:
         folder = Path(temporary)
@@ -100,7 +102,7 @@ def installed_apps(timeout=15):
         output = folder / 'apps.bin'
         output.touch(mode=0o600)
         status = run_engine(['/bin/bash', str(folder / 'engine/mactools-apps.sh'),
-                             'list', str(output)], _environment(), timeout)
+                             'list', str(output)], _environment(local_only=local_only), timeout)
         if status:
             raise ValueError(text('无法读取本机应用列表。', 'Could not read installed applications.'))
         records = output.read_bytes().split(b'\0')
@@ -119,12 +121,13 @@ def installed_apps(timeout=15):
         return sorted(found.values(), key=lambda app: (app.name.casefold(), app.path))
 
 
-def resolve_apps(ids, timeout=15):
+def resolve_apps(ids, timeout=15, *, local_only=False):
     """Resolve only emitted IDs; no arbitrary path from a search query is used."""
     ids = list(dict.fromkeys(ids))
     if not ids or any(not APP_ID.fullmatch(value) for value in ids):
         raise ValueError('Invalid application selection.')
-    found = {app.id: app for app in installed_apps(timeout)}
+    inventory = installed_apps(timeout, local_only=True) if local_only else installed_apps(timeout)
+    found = {app.id: app for app in inventory}
     if any(value not in found for value in ids):
         raise ValueError(text('所选应用已变化，请刷新后重新选择。',
                               'Selected application changed; refresh and select it again.'))
@@ -233,7 +236,9 @@ class Leftover:
 
 class AppUninstallPlan:
     """A private snapshot of exact app bundles and chosen Mole leftovers."""
-    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120):
+    def __init__(self, apps, timeout=60, with_data=None, scan_timeout=120, *, interactive=True, bundle_only=False):
+        self.interactive = interactive
+        self.bundle_only = bundle_only
         self.apps = list({app.id: app for app in apps}.values())
         if not self.apps:
             raise ValueError('No applications selected.')
@@ -246,9 +251,12 @@ class AppUninstallPlan:
         # Leftover discovery traverses app bundles and user libraries. Its
         # budget is independent of the short Homebrew metadata query timeout.
         self.scan_timeout = scan_timeout * len(self.apps)
-        # Mole's three starting selections. None selects only app-owned IDs.
-        self.data_mode = {None: 'own', True: '1', False: '0'}[with_data]
+        # In the desktop picker every leftover starts as a candidate. Only
+        # choose_leftovers() may admit one into the execution ledger.
+        default = 'own' if interactive else 'manual'
+        self.data_mode = {None: default, True: '1', False: '0'}[with_data]
         self.reviewed = False
+        self.skipped = set()
         self.cask_names = set()
         self.cask_identities = set()
         self._owners = {}
@@ -285,7 +293,10 @@ class AppUninstallPlan:
             argv.append('0' if clean_leftovers else '1')
         budget = timeout if timeout is not None else self.scan_timeout
         try:
-            status = run_engine(argv, _environment(), budget, interactive=mode == 'apply')
+            env = _environment(local_only=self.bundle_only)
+            if self.bundle_only:
+                env['MOLE_BUNDLE_ONLY'] = '1'
+            status = run_engine(argv, env, budget, interactive=mode == 'apply' and self.interactive)
         except subprocess.TimeoutExpired as error:
             self.reviewed = False
             if mode != 'preview':
@@ -302,6 +313,8 @@ class AppUninstallPlan:
 
     def preview(self, prepare_menu=True):
         self.reviewed = False
+        self._needs_choice = self.data_mode == 'manual'
+        self.skipped.clear()
         self._scanned.clear()
         self._selected.clear()
         (self.path / 'details.bin.optional').write_bytes(b'')
@@ -315,12 +328,16 @@ class AppUninstallPlan:
         (self.path / 'owners.bin').write_bytes(b''.join(
             os.fsencode(value) + b'\0' for path, owner in self._owners.items()
             for value in (path,) + owner))
-        self._run('preview', prepare_menu=prepare_menu)
+        self._run('preview', prepare_menu=prepare_menu or self._needs_choice)
 
         options = (self.path / 'details.bin.options').read_bytes().split(b'\0')
         if options.pop() or len(options) != 2 * len(self.apps):
             raise ValueError('Incomplete leftover options.')
         approved = self._approved_identities()
+        if self._needs_choice and approved.keys() != {os.fsencode(app.path) for app in self.apps}:
+            raise ValueError('Unexpected targets before leftover selection.')
+        if self.bundle_only and any(options):
+            raise ValueError('Unexpected leftovers in app-only preview.')
         self._snapshots = {**self._approved_identities('details.bin.optional'), **approved}
         for i, app in enumerate(self.apps):
             for personal in (False, True):
@@ -328,6 +345,9 @@ class AppUninstallPlan:
                     if not raw:
                         continue
                     path = os.fsdecode(raw)
+                    if self._needs_choice and raw not in self._snapshots:
+                        self.skipped.add(path)
+                        continue
                     self._scanned.add(path)
                     if raw in approved:
                         self._selected.add(path)
@@ -353,6 +373,7 @@ class AppUninstallPlan:
                                   'A target changed during selection. Preview again.'))
         self._selected = paths
         self._finish_preview()
+        self._needs_choice = False
 
     def _approved_identities(self, filename='approved.bin'):
         data = (self.path / filename).read_bytes()
@@ -371,6 +392,25 @@ class AppUninstallPlan:
         self._prepare_apps_only_details()
         self.cask_names = {os.fsdecode(value) for value in (self.path / 'casks.bin').read_bytes().split(b'\0') if value}
         self.reviewed = True
+
+    @property
+    def requires_admin(self):
+        """Read the same per-app authorization decision the engine will use."""
+        if not self.reviewed:
+            raise ValueError('Application preview required.')
+        records = (self.path / 'details.bin').read_bytes().split(b'\0')
+        if records.pop() or len(records) != len(self.apps):
+            raise ValueError('Incomplete application uninstall preview.')
+        rows = [record.split(b'|') for record in records]
+        if any(len(row) < 11 or row[7] not in (b'true', b'false') for row in rows):
+            raise ValueError('Invalid application authorization record.')
+        return any(row[7] == b'true' for row in rows)
+
+    def reviewed_size(self, path):
+        """Number of regular file bytes captured in the reviewed tree."""
+        if not self.reviewed:
+            raise ValueError('Application preview required.')
+        return int(self._snapshots[os.fsencode(path)][-1].split(b':', 1)[0])
 
     def _prepare_apps_only_details(self):
         """Build a plan that removes only app bundles and keeps every leftover.
@@ -429,6 +469,11 @@ class AppUninstallPlan:
             raise ValueError('Preview the application uninstall plan before applying it.')
         # A plan is one-shot even if the process fails after doing partial work.
         try:
+            if self._needs_choice:
+                raise ValueError(text('请先确认残留选择。', 'Review the leftover selection first.'))
+            if not self.interactive and self.requires_admin:
+                raise PermissionError(text('请在终端运行 ma remove 完成授权。',
+                                           'Run ma remove in Terminal for authorization.'))
             if any(self._executable_identity(brew) != identity
                    for brew, identity in self._owner_executables.items()):
                 raise ValueError('Homebrew executable changed after preview; select again.')

@@ -13,6 +13,16 @@ Mole 清理与卸载只能处理当前计划已预览的目标；新目标或身
 AI 工具管理识别 macOS 原生/Homebrew/npm/pnpm/Bun 来源，保留多副本和登录数据。
 Homebrew 安装由 formula 管理；脚本安装/卸载默认 ~/.local/bin，支持 BIN_DIR/--bin-dir，完整暂存校验后部署，无需 sudo。
 
+## 可选桌面端
+
+SwiftUI 应用以 macOS 14 为最低运行版本，构建入口为 `scripts/build_desktop.sh`。桌面设置由应用单独保存。默认 2 秒采集一次，首轮无差值的速率显示为不可用。命令行安装、升级及卸载范围不变。
+
+安装和更新通过应用内后台任务依次执行，点击即提交。每次执行前复核软件名称、来源和版本，排队时允许继续选择其他软件。卸载和清理需单独确认。每个预览由独立的 Python 进程持有，界面只能确认当前会话的项目。应用卸载在详情页内确认，按需扫描和选择残留。个人资料默认不勾选。清理展示所选分类，详细输出默认收起。关闭预览或离开页面不会执行未确认的操作。桌面版不启动终端，不接受管理员密码。
+
+实用工具在用户选定文件夹后开始查找，文件结果可在访达中定位。桌面版和命令行共用只读扫描逻辑。保持唤醒仅阻止闲置导致的系统休眠，计时结束、手动结束或退出时释放。
+
+在本机 Mac 上运行 `scripts/test_macos.sh` 检查 Bash 语法并执行 Python 和 Swift 测试。可加 `--release` 验证应用包、内置命令和签名。真实监控允许只读采样，卸载、清理、结束进程及授权交互使用临时夹具。详见[桌面版文档](../desktop/README.md)。
+
 ## 卸载残留
 
 应用卸载先扫描并展示应用本体与残留。执行前由用户选择，或通过参数明确指定：
@@ -55,6 +65,7 @@ bin/ma -> python3 bin/mactools.py。mactools.py 设置 MACTOOLS_LANG 并按功�
 包功能模块 bin/mactools_packages.py: main(argv)，argv 包含 action install/remove/update。
 本机应用模块 bin/mactools_apps.py: installed_apps/resolve_apps/AppUninstallPlan，复用 Mole 卸载源码。
 macr 默认将黄色 app 排在 Homebrew cask/formula 前，明确类型选项可限制来源。cask artifact 的绝对 app target 与已发现应用路径完全一致时，只保留 app 行（支持残留选择），隐藏对应 cask 行，并把该 token 作为 app 行的灰色搜索别名保留，输入 cask 名仍可命中；仅名称相同但路径不同或归属有歧义时不去重。
+本机工具模块 `bin/mactools_tools.py` 提供 `ma files large`、`ma files duplicates` 和 `ma awake`，不依赖 Homebrew。
 维护模块 bin/mactools_system.py: main(argv)，argv 包含 action doctor/clean。
 优化模块 bin/mactools_optimize.py: main(argv)，argv 不包含 optimize；复用 Mole 19 项任务，先预览、确认后仅运行所选任务。
 镜像模块 bin/mactools_mirror.py: main(argv)，argv 不包含 mirror。

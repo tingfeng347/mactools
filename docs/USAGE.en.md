@@ -135,6 +135,8 @@ Search and select packages: white names, right-aligned versions, and green `✓`
 | Review and update packages | `ma update` | `macu` |
 | Check environment, caches, and connectivity | `ma doctor` | `macd` |
 | Preview and clean disk space | `ma clean` | `macc` |
+| Find large or duplicate files in a folder | `ma files large DIR` / `ma files duplicates DIR` | — |
+| Keep your Mac awake for 30 minutes | `ma awake 30` | — |
 | Refresh caches and services, optimize system | `ma optimize` | `maco` |
 | Benchmark, switch, and restore mirrors | `ma mirror` | `macm` |
 | Manage AI coding tools | `ma ai` | `maca` |
@@ -221,6 +223,22 @@ For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftov
 Package queries time out after 15 seconds per request by default; adjust with `--timeout 30`. App details show metadata immediately; leftover discovery starts after Enter, with a separate 120-second budget per app, added together for multiple selections. Adjust it with `macr --scan-timeout 240`. A timed-out scan cancels the plan without uninstalling anything. Only an explicit `ma update --refresh-index` refreshes the Homebrew index. It cannot be combined with `--list` or `--dry-run`.
 
 Installed Cask versions prefer the application's own version, falling back to the Homebrew installation record when unavailable. Details separate the installed version, Homebrew record, Homebrew available version and tap. After an app updates itself, `macu` skips Homebrew versions confidently identified as equal or older. Build-qualified versions also check build numbers; formats that cannot be compared reliably retain Homebrew's update decision. Homebrew availability may lag behind the app's own updater.
+
+## Find files and keep your Mac awake
+
+```bash
+ma files large ~/Downloads
+ma files large ~/Downloads --min-size 500MB --limit 20
+ma files duplicates ~/Pictures
+ma files duplicates ~/Pictures --min-size 1MB --json
+ma awake 30
+```
+
+Choose a folder explicitly. These [read-only tools](../bin/mactools_tools.py) use the same scanner as the desktop app. They never delete or move files. Large files start at 100 MB. Duplicate search checks nonempty files by content, including copies with different names. The total counts the logical size of extra copies. Actual disk savings can differ.
+
+`--min-size` accepts a positive byte count or B, KB, MB, GB or TB using decimal units. Results are sorted by size. The default is 100 results, adjustable with `--limit` from 1 to 500. Each group lists up to 20 paths and reports its full count. The scanner skips hidden items, common app and document packages, symbolic links, cloud placeholders marked as offline and other volumes. Hard links count once. Very large or deep trees return partial results. Choose a smaller subfolder to narrow the search.
+
+`ma awake` prevents idle system sleep for 30 minutes by default. Choose 1 to 1440 minutes or press Ctrl+C to stop. The display can still sleep. Closing the lid or putting the Mac to sleep manually can interrupt a download. These commands work without Homebrew.
 
 ## Diagnostics and cleanup
 
@@ -410,13 +428,17 @@ Completion covers `ma` and all nine shortcuts, without network queries during co
 
 ## Development and validation
 
-See the [functional specification](SPEC.md) for scope and development contracts, and the [review report](REVIEW.md) for the initial integration review.
+Tests run on your Mac. Use Python 3.9 or later, a Swift 6 toolchain, fzf, fish and zsh. Run the [local test script](../scripts/test_macos.sh) from the repository root.
 
 ```bash
-python3 -m unittest discover -s tests -v
+scripts/test_macos.sh
 ```
 
-Tests use temporary directories, fake package managers, local HTTP servers, and pseudo-terminals without installing, updating, or removing actual host software. Local regression checks cover real fzf name filtering and cleanup bindings. CI checks Python 3.9 and 3.13 on macOS and Linux; installer lifecycle tests run only on macOS. See the CI badge above for remote results.
+The script checks Bash syntax, then runs the Python and Swift suites. Tests use temporary directories, fake package managers, local HTTP servers and pseudo-terminals. The script leaves installed software alone and does not install dependencies.
+
+Run `scripts/test_macos.sh --release` to also rebuild `desktop/.build/MacTools.app` and verify the signature, bundled CLI and desktop bridge. The first build may download the Python runtime. Run `python3 -m unittest discover -s tests -v` for Python alone or `scripts/test_desktop.sh` for Swift alone.
+
+See the [functional specification](SPEC.md) for scope and development contracts, and the [review report](REVIEW.md) for the initial integration review.
 
 macOS adaptation references: [Homebrew commands](https://docs.brew.sh/Manpage), [Homebrew JSON API](https://docs.brew.sh/Querying-Brew), [Tsinghua bottle mirror](https://mirrors.tuna.tsinghua.edu.cn/help/homebrew-bottles/), and [USTC bottle mirror](https://mirrors.ustc.edu.cn/help/homebrew-bottles.html).
 

@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml"><img src="https://github.com/tingfeng347/mactools/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/tingfeng347/mactools"><img src="https://img.shields.io/badge/macOS-Intel%20%7C%20Apple%20Silicon-111827" alt="macOS: Intel and Apple Silicon"></a>
   <a href="https://brew.sh/"><img src="https://img.shields.io/badge/Homebrew-supported-FBB040?logo=homebrew&amp;logoColor=white" alt="Homebrew supported"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.9+"></a>
@@ -31,6 +30,19 @@ maco                         # 系统优化
 ma ai install --all --dry-run
 mato                         # 实时监控与进程管理
 ```
+
+## SwiftUI 桌面版
+
+在 macOS 14 或更高版本上，可以从源码构建独立的 MacTools 窗口。总览、监控、软件管理、卸载和清理共用现有命令行引擎。设置里可以切换中英文、浅色与深色，以及默认 2 秒的刷新间隔。
+
+```bash
+scripts/build_desktop.sh
+open desktop/.build/MacTools.app
+```
+
+构建需要 Swift 6。Release 版自带 Python，基础功能可直接运行。详见[桌面版截图、权限和测试说明](desktop/README.md)。现有 Homebrew 和脚本安装方式仍只安装命令行工具。
+
+## 终端界面
 
 **命令总览**
 
@@ -86,6 +98,8 @@ bash uninstall.sh
 | 查看并更新软件 | `ma update` | `macu` |
 | 环境、缓存和连通性检查 | `ma doctor` | `macd` |
 | 预览并清理空间 | `ma clean` | `macc` |
+| 查找大文件或重复文件 | `ma files large 目录` / `ma files duplicates 目录` | — |
+| 保持 Mac 唤醒 30 分钟 | `ma awake 30` | — |
 | 刷新缓存与服务、系统优化 | `ma optimize` | `maco` |
 | 镜像源测速、切换和恢复 | `ma mirror` | `macm` |
 | AI 编程工具管理 | `ma ai` | `maca` |
@@ -98,6 +112,7 @@ bash uninstall.sh
 - [使用说明](docs/USAGE.md)：安装细节、搜索与选择、卸载与残留、清理范围、系统优化、镜像源、AI 工具、Shell 补全
 - [实时监控](docs/TOP.md)：快捷键、过滤、指标口径与性能验证
 - [功能规格](docs/SPEC.md)
+- [在本机 Mac 上运行测试](docs/USAGE.md#开发与验证)
 - [Mole 接入说明](docs/MOLE.md)
 - [审查报告](docs/REVIEW.md)
 
