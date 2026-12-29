@@ -280,7 +280,7 @@ struct SoftwarePage: View {
                                 reserved.contains(row.id) ? lang("排队中", "Queued") :
                                 completed.contains(row.id) ? lang("已完成", "Completed") : nil
                             PackageRow(row: row, action: action, selected: selection.ids.contains(row.id),
-                                       status: state, queueing: model.updating) {
+                                       status: state) {
                                 selection.toggle([row])
                             } single: {
                                 prepare([row])
@@ -388,8 +388,7 @@ struct SoftwarePage: View {
                 Button(lang("清空", "Clear")) { selection.clear() }.foregroundStyle(colors.secondary)
                 Spacer(minLength: 2)
                 Button { prepare(selection.chosen) } label: {
-                    Label(action == .update && model.updating ? lang("加入队列", "Add to queue") :
-                            lang(action.verb(lang) + "所选", action.verb(lang) + " selected"),
+                    Label(lang(action.verb(lang) + "所选", action.verb(lang) + " selected"),
                           systemImage: action == .remove ? "trash" : "arrow.down.to.line")
                 }
                 .buttonStyle(PrimaryStyle())
@@ -568,7 +567,6 @@ private struct PackageRow: View {
     let action: PackageAction
     let selected: Bool
     let status: String?
-    let queueing: Bool
     let toggle: () -> Void
     let single: () -> Void
 
@@ -593,9 +591,9 @@ private struct PackageRow: View {
                     .foregroundStyle(colors.secondary).frame(minWidth: 72)
                     .accessibilityIdentifier("software.status." + row.id)
             } else if action == .update {
-                Button(queueing ? lang("加入队列", "Queue") : action.verb(lang), action: single)
+                Button(action.verb(lang), action: single)
                     .buttonStyle(RowActionStyle())
-                    .accessibilityLabel((queueing ? lang("加入队列 ", "Queue ") : lang("仅更新 ", "Update only ")) + row.name)
+                    .accessibilityLabel(lang("仅更新 ", "Update only ") + row.name)
                     .accessibilityIdentifier("software.single." + row.id)
             }
         }

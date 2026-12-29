@@ -52,7 +52,7 @@ Review and confirm installs and removals in the window. Update buttons submit wo
 
 Click Update on a row or Update selected for a batch. Updates go directly to the background queue without a second prompt. Batches run in order and recheck package identity and versions before starting. If a batch fails, the queue continues.
 
-Keep searching and selecting other packages while an update runs. Select all excludes running and queued items. The top-right indicator shows progress, lets you remove waiting batches and lists the latest ten results for this session. Keep MacTools running. You can navigate and minimize the window while waiting. Installs, removals and cleanup must wait until the queue finishes.
+While an update runs, use Update or Update selected as usual. Submitted packages show Queued or Updating. Select all excludes running and queued items. The top-right indicator shows progress, lets you remove waiting batches and lists the latest ten results for this session. Keep MacTools running. You can navigate and minimize the window while waiting. Installs, removals and cleanup must wait until the queue finishes.
 
 ![Update queue](../docs/images/desktop/update-queue.png)
 
