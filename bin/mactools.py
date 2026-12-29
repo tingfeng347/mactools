@@ -47,6 +47,8 @@ def help_text():
         "update": text("查看并更新软件", "Review and apply package updates"),
         "doctor": text("环境、缓存与连通性检查", "Check environment, caches and connectivity"),
         "clean": text("清理缓存、旧版本与无用依赖", "Clean caches, old versions and unused dependencies"),
+        "files": text("查找大文件或内容相同的文件", "Find large or duplicate files in a folder"),
+        "awake": text("临时保持 Mac 唤醒", "Keep your Mac awake temporarily"),
         "optimize": text("刷新系统缓存与服务，检查系统状态", "Refresh system caches and services, review system health"),
         "mirror": text("镜像测速、切换与恢复", "Benchmark, switch and restore mirrors"),
         "ai": text("AI 编程工具管理", "Manage AI coding tools"),
@@ -72,6 +74,7 @@ def help_text():
         paint(text("示例", "Examples"), "1"),
         f"  {command('ma install')} firefox",
         f"  {shortcut(COMMANDS['install'])} --formula wget",
+        f"  {command('ma files')} large ~/Downloads",
         f"  {command('ma ai')} install --all --dry-run",
         "",
         paint(text("使用 ma <命令> --help 查看帮助。", "Run ma <command> --help for command help."), "2"),
@@ -81,7 +84,7 @@ def help_text():
 
 def completion(shell):
     # All candidates are constants: no subprocess/network/package queries during completion.
-    actions = " ".join(COMMANDS) + " setup completion help"
+    actions = " ".join(COMMANDS) + " files awake setup completion help"
     from mactools_mole import mole_info
     from mactools_optimize import optimize_info
     optimize_actions = ' '.join(optimize_info())
@@ -108,6 +111,14 @@ def completion(shell):
         ai) words="install remove uninstall update status doctor codex claude opencode pi qodercn gemini qwen zcode --all --path --dry-run --yes --check --latest --offline --timeout --help";;
         top) words="--sort --search --min-memory --max-memory --user --theme --interval --interface --disk --no-macmon --json --samples --help";;
         setup) words="zh en --help";;
+        files)
+            words="large duplicates --min-size --limit --json --help"
+            if [[ $COMP_CWORD -eq 3 && $cur != -* ]]; then
+                local IFS=$'\\n'
+                COMPREPLY=( $(compgen -d -- "$cur") )
+                return
+            fi;;
+        awake) words="15 30 60 120 --help";;
         completion) words="bash zsh fish";;
     esac
     if [[ "${COMP_WORDS[0]##*/}" == ma && $COMP_CWORD == 1 ]]; then
@@ -123,6 +134,10 @@ complete -F _mactools_complete ma maci macr macu macd macc maco macm maca mato''
     local -a candidates
     case "${words[1]:t}:${words[2]}" in
         ma:setup) candidates=(zh en);;
+        ma:files)
+            if (( CURRENT == 4 )) && [[ "${words[CURRENT]}" != -* ]]; then _files -/; return; fi
+            candidates=(large duplicates --min-size --limit --json --help);;
+        ma:awake) candidates=(15 30 60 120 --help);;
         ma:completion) candidates=(bash zsh fish);;
         ma:ai|maca:*) candidates=(install remove uninstall update status doctor codex claude opencode pi qodercn gemini qwen zcode --all --path --dry-run --yes --check --latest --offline --timeout --help);;
         ma:top|mato:*) candidates=(--sort --search --min-memory --max-memory --user --theme --interval --interface --disk --no-macmon --json --samples --help);;
@@ -145,6 +160,12 @@ compdef _mactools_complete ma maci macr macu macd macc maco macm maca mato''')
         print(f"complete -c ma -n '__fish_use_subcommand' -a '{actions}'")
         print("complete -c ma -n '__fish_seen_subcommand_from setup' -a 'zh en'")
         print("complete -c ma -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'")
+        print("complete -c ma -n '__fish_seen_subcommand_from files; and not __fish_seen_subcommand_from large duplicates' -a 'large duplicates'")
+        print("complete -c ma -n '__fish_seen_subcommand_from files; and __fish_seen_subcommand_from large duplicates' -a '(__fish_complete_directories)'")
+        for option in ('min-size', 'limit', 'json', 'help'):
+            print(f"complete -c ma -n '__fish_seen_subcommand_from files' -l {option}")
+        print("complete -c ma -n '__fish_seen_subcommand_from awake' -a '15 30 60 120'")
+        print("complete -c ma -n '__fish_seen_subcommand_from awake' -l help")
         options = {
             "install": "formula brew cask exact refresh list dry-run yes timeout help",
             "remove": "formula brew cask apps app-data with-data keep-data clean-leftovers keep-leftovers exact refresh list dry-run yes timeout scan-timeout help",
@@ -203,6 +224,9 @@ def main(argv=None):
             raise ValueError("Usage: ma completion bash|zsh|fish")
         completion(args[0])
         return 0
+    if action in {"files", "awake"}:
+        from mactools_tools import main as tools
+        return tools([action, *args])
     if action not in COMMANDS:
         raise ValueError(text(f"未知命令：{action}。运行 ma --help。", f"Unknown command: {action}. Run ma --help."))
     if action in {"install", "remove", "update"}:

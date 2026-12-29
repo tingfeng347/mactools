@@ -96,8 +96,8 @@ class Channel:
         self.log.truncate()
         if len(raw) > self.LIMIT:
             if review:
-                raise ValueError(text('预览过长，请缩小选择范围或在终端操作。',
-                                      'Preview too long. Select fewer items or use Terminal.'))
+                raise ValueError(text('一次选择的内容太多，请减少选择后重试。',
+                                      'Select fewer items and try again.'))
             raw = raw[:self.LIMIT] + b'\n...'
         output = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', raw.decode('utf-8', errors='replace'))
         return re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', output).strip()
@@ -120,6 +120,9 @@ def dispatch(channel, argv):
     elif action in ('detail', 'terminate'):
         from monitor import process_action
         channel.send(process_action(action, args))
+    elif action == 'files' and len(args) == 3:
+        from mactools_tools import scan
+        channel.send(scan(args[0], args[1], int(args[2])))
     elif action == 'apps' and not args:
         from plans import applications
         channel.send(applications(extended=extended))
@@ -160,7 +163,7 @@ def main():
     isolated_commands.set(True)
     with closing(Channel()) as channel:
         try:
-            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor'):
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor', 'files'):
                 channel.watch_window()
             dispatch(channel, sys.argv[1:])
         except (EOFError, BrokenPipeError):
