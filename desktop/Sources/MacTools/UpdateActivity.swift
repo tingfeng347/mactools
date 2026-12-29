@@ -13,7 +13,7 @@ struct UpdateControl: View {
                     .foregroundStyle(batch.result?.success == false ? colors.orange : colors.secondary)
                 Spacer()
                 if cancellable {
-                    Button(lang("移出队列", "Remove from queue")) { model.queue.cancelWaiting(batch.id) }
+                    Button(lang("取消", "Cancel")) { model.queue.cancelWaiting(batch.id) }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("update.cancel." + batch.id.uuidString)
                 }
@@ -25,8 +25,16 @@ struct UpdateControl: View {
                     Link(lang("打开 App 管理设置", "Open App Management settings"), destination: settings)
                         .accessibilityIdentifier("update.appManagement")
                 }
-                Text(verbatim: result.output).font(.callout).foregroundStyle(colors.secondary)
+                let hint = result.guidance ?? lang("请刷新软件列表后再试。", "Refresh the software list and try again.")
+                Text(verbatim: hint).font(.callout).foregroundStyle(colors.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                if !result.output.isEmpty, hint != result.output {
+                    DisclosureGroup(lang("查看详情", "Show details")) {
+                        Text(verbatim: result.output).font(.callout).foregroundStyle(colors.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    .accessibilityIdentifier("update.failureDetails")
+                }
             }
             Rule()
         }
@@ -52,13 +60,13 @@ struct UpdateControl: View {
             .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(lang("查看更新详情", "View update details"))
+        .help(lang("查看安装与更新进度", "View installs and updates"))
         .accessibilityLabel(job.updateTitle(lang))
         .accessibilityIdentifier("update.activity")
         .popover(isPresented: Binding(get: { model.queue.showDetails }, set: { model.queue.showDetails = $0 }), arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(lang("更新队列", "Update queue")).font(.headline)
+                    Text(lang("安装与更新", "Installs and updates")).font(.headline)
                     Spacer()
                     if model.queue.waitingCount > 0 {
                         Text(lang("\(model.queue.waitingCount) 项等待中", "\(model.queue.waitingCount) waiting"))
@@ -66,20 +74,21 @@ struct UpdateControl: View {
                     }
                 }
                 if job.executing {
-                    Text(lang("可以切换页面或最小化窗口，更新完成前请保持 MacTools 运行。",
-                              "You can navigate or minimize the window. Keep MacTools running until the update finishes."))
+                    Text(lang("可以切换页面或最小化窗口。完成前请保持 MacTools 运行。",
+                              "You can switch pages or minimize the window. Keep MacTools running until finished."))
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         if let running = model.queue.current {
-                            batchRow(running, lang("更新中", "Running"))
+                            batchRow(running, running.updateTitle(lang))
                         }
                         ForEach(model.queue.waiting) { batch in
-                            batchRow(batch, lang("排队中", "Queued"), cancellable: true)
+                            batchRow(batch, batch.action == .install ? lang("等待安装", "Waiting to install") :
+                                     lang("等待更新", "Waiting to update"), cancellable: true)
                         }
                         ForEach(model.queue.recent) { batch in
-                            batchRow(batch, batch.result?.success == true ? lang("已完成", "Completed") : lang("未完成", "Failed"))
+                            batchRow(batch, batch.updateTitle(lang))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -128,8 +137,8 @@ struct UpdateBanner: View {
                         .font(.title2).foregroundStyle(success ? colors.blue : colors.orange)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(job.updateTitle(lang)).font(.headline)
-                        Text(success ? job.updateNames : lang("点此查看失败原因", "View failure details"))
-                            .font(.callout).foregroundStyle(colors.secondary).lineLimit(1)
+                        Text(success ? job.updateNames : job.result?.guidance ?? lang("点此查看失败原因", "View failure details"))
+                            .font(.callout).foregroundStyle(colors.secondary).lineLimit(success ? 1 : 2)
                     }
                     Spacer(minLength: 0)
                 }

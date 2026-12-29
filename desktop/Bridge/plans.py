@@ -128,6 +128,8 @@ def categories():
     result = []
     basic = BASIC_CLEAN.union(cache_info())
     for name in cleanup_choices(_options()):
+        if name in MolePlan.interactive_actions:
+            continue  # The desktop never escalates or launches an interactive shell.
         group, title, scope, detail = cleanup_info(name)
         result.append(dict(id=name, extended=name not in basic, group=_group(name, group), name=title,
                            detail=f'{scope} · {detail}', size=None))
@@ -228,8 +230,7 @@ def cleanup(channel, ids, *, estimate=False, extended=False):
         can_apply = not admin and bool(matches or any(v is None or v for v in groups.values()))
         note = ''
         if admin:
-            note = text('此选择包含系统项目，请在终端运行 ma clean 并重新确认。',
-                        'System actions selected. Review and confirm with ma clean in Terminal.')
+            note = text('选中的系统项目需要管理员帮助。', 'These system items require an administrator.')
         elif not can_apply:
             note = text('没有可执行的清理项目。', 'No actionable cleanup targets.')
         output = '\n\n'.join(v for v in (messages, brew_output, preview, note) if v)

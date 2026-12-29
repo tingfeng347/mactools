@@ -70,3 +70,26 @@ private func item(_ name: String, _ source: String = "formula") -> SoftwareUpdat
     selection = selection.refreshed(with: [two, changed])
     #expect(selection.chosen == [two])
 }
+
+@Test @MainActor func installsRunAlongsideQueuedUpdatesButRemovalRequiresConfirmation() async throws {
+    var calls: [PackageAction] = []
+    let queue = UpdateQueue { batch, _ in
+        calls.append(batch.action)
+        return ActionResult(output: "ok", success: true)
+    }
+    let app = SoftwareUpdate(name: "example", source: "cask", current: "-", target: "-")
+    #expect(queue.submit([app], action: .install, language: .zh))
+    #expect(!queue.submit([app], language: .zh))
+    #expect(!queue.submit([item("other")], action: .remove, language: .zh))
+    #expect(queue.submit([item("tool")], language: .zh))
+    let installing = try #require(queue.current)
+    #expect(installing.updateTitle(.zh).contains("安装"))
+    #expect(installing.matches(ReviewedPlan(output: "example", size: nil, canApply: true, packages: [app])))
+    #expect(!installing.matches(ReviewedPlan(output: "example", size: nil, canApply: true, requiresTerminal: true, packages: [app])))
+    #expect(!installing.matches(ReviewedPlan(output: "example", size: nil, canApply: true, packages: [item("example", "cask")])))
+    for _ in 0..<500 where queue.current != nil { await Task.yield() }
+    #expect(calls == [.install, .update])
+    #expect(queue.recent.last?.updateTitle(.zh).contains("安装") == true)
+    #expect(queue.recent.first?.updateTitle(.zh).contains("更新") == true)
+    #expect(queue.revision == 1 && queue.reservedIDs.isEmpty)
+}

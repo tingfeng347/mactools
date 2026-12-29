@@ -56,6 +56,13 @@ struct ReviewedPlan: Decodable, Sendable {
     var requiresTerminal: Bool?
     var packages: [SoftwareUpdate]?
     var note: String?
+
+    func matches(_ items: [SoftwareUpdate]) -> Bool {
+        guard !items.isEmpty, let packages, packages.count == items.count else { return false }
+        return zip(items, packages).allSatisfy {
+            $0.id == $1.id && $0.current == $1.current && $0.target == $1.target
+        }
+    }
 }
 
 struct ActionResult: Decodable, Sendable {
@@ -63,6 +70,7 @@ struct ActionResult: Decodable, Sendable {
     let success: Bool
     var checks: [DiagnosticCheck]?
     var appManagement: Bool?
+    var guidance: String?
 }
 
 struct DiagnosticCheck: Decodable, Sendable, Identifiable {

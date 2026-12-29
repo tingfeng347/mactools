@@ -209,7 +209,7 @@ struct CleanPage: View {
                 .disabled(selection.ids.isEmpty && !onlySelected)
                 .accessibilityIdentifier("clean.selected")
                 Spacer(minLength: 4)
-                Button(lang("查看清理计划", "Review cleanup")) { requestPlan(scan: false) }
+                Button(lang("查看并清理", "Review cleanup")) { requestPlan(scan: false) }
                     .buttonStyle(PrimaryStyle())
                     .disabled(selection.ids.isEmpty || model.updating)
                     .accessibilityIdentifier("clean.review")
@@ -243,7 +243,7 @@ struct CleanPage: View {
                 } else {
                     let plan = try await source.request(["clean"] + ids, as: ReviewedPlan.self)
                     guard pending === source else { return }
-                    review = ReviewSession(.clean(count: selection.ids.count), plan: plan, owner: source)
+                    review = ReviewSession(.clean(selection.chosen), plan: plan, owner: source)
                 }
             } catch {
                 guard pending === source else { return }
@@ -272,7 +272,7 @@ private struct CleanSummary: View {
             VStack(alignment: .leading, spacing: 7) {
                 if pending {
                     ProgressView().controlSize(.small)
-                    Text(preparing ? lang("正在生成计划…", "Preparing preview…") : lang("正在扫描…", "Scanning…"))
+                    Text(preparing ? lang("正在检查…", "Preparing preview…") : lang("正在扫描…", "Scanning…"))
                 } else if scanned {
                     Text(lang("已测量 \(measured.count)/\(items.count) 项", "\(measured.count)/\(items.count) measured"))
                         .foregroundStyle(colors.secondary)
@@ -284,7 +284,7 @@ private struct CleanSummary: View {
                     Text(items.isEmpty ? lang("选择清理项目", "Choose categories")
                          : lang("\(items.count) 项待扫描", "\(items.count) selected to scan"))
                         .font(.system(size: 18, weight: .semibold))
-                    Text(lang("扫描估算大小，再核对计划", "Scan for sizes and review the plan"))
+                    Text(lang("扫描后可查看预计清理大小", "Scan for sizes and review the plan"))
                         .font(.system(size: 13)).foregroundStyle(colors.secondary)
                 }
             }

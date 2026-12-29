@@ -100,7 +100,7 @@ def resolve(queries, action, items):
         duplicates = store_duplicate_casks(queries, [r for r in selected if r.source == 'cask'],
                                            20, local_only=True)
         if duplicates:
-            raise ValueError(text('已存在 App Store 版本，请取消勾选 ', 'App Store copy already installed: ')
+            raise ValueError(text('已安装 App Store 版本，无需重复安装 ', 'App Store copy already installed: ')
                              + ', '.join(duplicates))
     return selected
 
@@ -123,14 +123,17 @@ def failure_response(detail, *, cask=False):
                     'Could not modify the app. Quit the target app and check MacTools in System Settings → Privacy & Security → App Management.')
     elif any(token in message for token in ('permission denied', 'operation not permitted', 'not writable',
                                            'access denied', 'read-only file system', '权限不够', '没有权限')):
-        hint = text('无法写入目标位置。请检查下方路径的写入权限，不要用管理员身份运行 Homebrew。',
-                    'Check write access to the path below. Do not run Homebrew as root.')
+        hint = text('无法写入安装位置。请检查文件夹权限，或请这台 Mac 的管理员帮忙。',
+                    'Check write access to the installation folder or ask an administrator of this Mac for help.')
     elif any(token in message for token in ('please quit', 'is currently running', 'is still running', '请先退出')):
         hint = text('请保存工作并退出目标应用后重试。', 'Quit the app after saving your work, then try again.')
+    elif any(token in message for token in ('download failed', 'failed to download', 'connection timed out', '下载失败')):
+        hint = text('下载未完成。请检查网络连接，刷新列表后再试。',
+                    'The download failed. Check the connection. Refresh the list and try again.')
     else:
         hint = text('未能完成全部操作，请刷新列表查看实际结果。',
                     'Some operations failed. Refresh the list to check the result.')
-    return dict(success=False, appManagement=app_management,
+    return dict(success=False, appManagement=app_management, guidance=hint,
                 output=hint + ('\n\n' + detail if detail else ''))
 
 

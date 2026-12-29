@@ -61,6 +61,21 @@ struct ResidualSelection {
     var chosen: [Residual] { candidates.filter { paths.contains($0.path) } }
     var size: Int64? { Metric.sum([preview.app.size] + chosen.map(\.size)) }
 
+    func removalSummary(_ lang: Language) -> String {
+        let action = preview.source == "Homebrew"
+            ? lang("将卸载这个应用。", "The app will be uninstalled. ")
+            : lang("应用将移到废纸篓。", "The app will move to the Trash. ")
+        if chosen.contains(where: \.personal) {
+            return action + lang("还会移除你勾选的 \(chosen.count) 项文件，其中包含个人数据或设置。请确认已备份。",
+                                 "Your \(chosen.count) selected items include personal data or settings. Make sure you have a backup.")
+        }
+        if !chosen.isEmpty {
+            return action + lang("同时移除已选的 \(chosen.count) 项文件，保留个人数据。",
+                                 "\(chosen.count) selected items will also be removed. Personal data stays.")
+        }
+        return action + lang("个人数据和设置会保留。", "Personal data and settings will be kept.")
+    }
+
     mutating func set(_ items: [Residual], _ selected: Bool) {
         let values = Set(items.map(\.path)).intersection(candidates.map(\.path))
         if selected { paths.formUnion(values) } else { paths.subtract(values) }
@@ -114,7 +129,7 @@ struct UninstallPage: View {
                         Rule(vertical: true).padding(.bottom, 12)
                         Group {
                             if let selected {
-                                UninstallDetail(app: selected, extended: extended, planning: $appLoading) { self.selected = nil }
+                                UninstallDetail(app: selected, extended: extended, planning: $appLoading)
                                     .id(selected.id)
                             } else {
                                 Placeholder(title: apps.isEmpty ? lang("暂无可卸载的应用", "No removable apps") :
@@ -238,12 +253,16 @@ private struct UninstallDetail: View {
     let app: InstalledApp
     let extended: Bool
     @Binding var planning: Bool
-    let clearSelection: () -> Void
     @ViewState private var session: Bridge?
     @ViewState private var selection: ResidualSelection?
     @ViewState private var error: String?
     @ViewState private var attempt = 0
     @ViewState private var review: ReviewSession?
+
+    private var source: String {
+        guard let value = selection?.preview.source else { return "" }
+        return value == "Local" ? lang("本机安装", "Local installation") : value
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
@@ -251,41 +270,63 @@ private struct UninstallDetail: View {
                 AppIcon(app: app).frame(width: 85, height: 85)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(app.name).font(.system(size: 24, weight: .bold)).lineLimit(1).truncationMode(.middle)
-                    Text([app.version, selection?.preview.source ?? ""].filter { !$0.isEmpty }
+                    Text([app.version, source].filter { !$0.isEmpty }
                         .joined(separator: "   ·   "))
                         .font(.system(size: 14)).foregroundStyle(colors.secondary).lineLimit(1)
-                    Text(app.path).font(.system(size: 13)).foregroundStyle(colors.secondary)
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    Button(lang("在访达中显示", "Show in Finder")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: app.path)])
+                    }
+                    .font(.callout).buttonStyle(.plain).foregroundStyle(colors.action)
+                    .disabled(planning || review?.result != nil)
+                    .accessibilityIdentifier("app.reveal")
                 }
                 .help(app.path)
             }
             if let error {
                 PreviewFailure(message: error) { attempt += 1 }
             } else if let selection, let session {
-                if !extended {
-                    Text(lang("仅卸载应用本体，保留所有残留。", "Only the app will be removed. All leftovers will be kept."))
-                        .font(.callout).foregroundStyle(colors.secondary)
+                if extended {
+                    ResidualList(selection: Binding(get: { self.selection ?? selection }, set: {
+                        if !planning && review == nil { self.selection = $0 }
+                    }), locked: planning || review != nil)
+                } else {
+                    basicScope(selection)
                 }
-                ResidualList(selection: Binding(get: { self.selection ?? selection }, set: { self.selection = $0 }))
-                    .disabled(planning)
                 Rule()
-                HStack {
-                    Text(lang("已选 ", "Selected ") + Metric.size(selection.size))
-                        .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
-                    Spacer(minLength: 4)
-                    Button(planning ? lang("正在准备…", "Preparing…") : lang("查看卸载计划", "Review uninstall")) {
-                        guard !planning else { return }
-                        planning = true
-                        Task { await prepare(selection, session) }
+                if let review {
+                    InlineUninstall(review: review, selection: selection, planning: $planning) {
+                        let attempted = review.result != nil
+                        review.close()
+                        self.review = nil
+                        self.selection = nil
+                        if attempted { model.reload() } else { attempt += 1 }
                     }
-                    .buttonStyle(PrimaryStyle())
-                    .disabled(planning || model.updating)
-                    .accessibilityIdentifier("app.review")
+                } else {
+                    HStack {
+                        if extended {
+                            Text(lang("已选 ", "Selected ") + Metric.size(selection.size))
+                                .fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        if model.updating {
+                            Text(lang("请等安装和更新完成。", "Wait for installs and updates to finish."))
+                                .font(.callout).foregroundStyle(colors.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button(planning ? lang("正在检查…", "Checking…") : lang("卸载…", "Uninstall…")) {
+                            guard !planning else { return }
+                            planning = true
+                            Task { await prepare(selection, session) }
+                        }
+                        .buttonStyle(PrimaryStyle())
+                        .disabled(planning || model.updating)
+                        .accessibilityIdentifier("app.review")
+                    }
                 }
             } else {
                 Placeholder(title: extended ? lang("正在检查残留文件", "Checking leftovers") : lang("正在核验应用", "Checking application"))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 23).padding(.top, 22).padding(.bottom, 14)
         .task(id: attempt) {
             error = nil
@@ -307,19 +348,38 @@ private struct UninstallDetail: View {
                 self.error = error.localizedDescription
             }
         }
-        .sheet(item: $review) { review in
-            ReviewSheet(session: review) { outcome in
-                switch outcome {
-                case .cancelled: attempt += 1
-                case .attempted: model.reload()
-                case .terminal: clearSelection()
-                }
-            }
-        }
         .onDisappear {
+            review?.close()
             if !model.applying { session?.cancel() }
             session = nil
         }
+    }
+
+    private func basicScope(_ selection: ResidualSelection) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text(lang("卸载范围", "What will be removed")).font(.headline)
+            VStack(spacing: 0) {
+                HStack {
+                    Label(lang("应用本身", "Application"), systemImage: "square.grid.2x2")
+                    Spacer()
+                    Text(Metric.size(selection.preview.app.size)).monospacedDigit()
+                }.frame(height: 47)
+                Rule().padding(.leading, 26)
+                HStack {
+                    Label(lang("个人数据和设置", "Personal data and settings"), systemImage: "lock")
+                    Spacer()
+                    Text(lang("保留", "Keep")).foregroundStyle(colors.secondary)
+                }.frame(height: 47)
+            }
+            .padding(.horizontal, 15)
+            .background(colors.grouped, in: RoundedRectangle(cornerRadius: 11))
+            if review == nil {
+                Text(lang("想一并清理缓存？打开上方的“扫描残留”即可选择。",
+                          "To remove caches too, turn on Scan leftovers above."))
+                    .font(.callout).foregroundStyle(colors.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.top, 12)
     }
 
     private func prepare(_ selection: ResidualSelection, _ bridge: Bridge) async {
@@ -327,14 +387,81 @@ private struct UninstallDetail: View {
         do {
             let plan = try await bridge.send(.choose(chosen.map(\.path)), as: ReviewedPlan.self)
             guard bridge === session else { return }
-            let kind = ReviewSession.Kind.uninstall(name: app.name, personal: chosen.contains(where: \.personal))
-            review = ReviewSession(kind, plan: plan, owner: bridge)
+            review = ReviewSession(.uninstall, plan: plan, owner: bridge)
         } catch {
             guard bridge === session else { return }
             bridge.cancel()
             self.error = error.localizedDescription
         }
         planning = false
+    }
+}
+
+/// The confirmed snapshot remains bound to its original preview process.
+/// Never offer an action for paths copied from a textual report.
+private struct InlineUninstall: View {
+    @Environment(DesktopModel.self) private var model
+    @Environment(\.language) private var lang
+    @Environment(\.palette) private var colors
+    let review: ReviewSession
+    let selection: ResidualSelection
+    @Binding var planning: Bool
+    let finish: () -> Void
+    @ViewState private var details = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if review.executing {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(lang("正在卸载…", "Uninstalling…"))
+                }.frame(height: 40)
+            } else {
+                if let result = review.result {
+                    Text(result.success ? lang("已卸载应用", "App uninstalled") :
+                            lang("卸载未完成", "Uninstall incomplete")).font(.headline)
+                    if !result.success {
+                        Text(lang("请退出应用并刷新列表，检查哪些内容仍在。", "Quit the app and refresh to check what remains."))
+                            .font(.callout).foregroundStyle(colors.secondary)
+                        DisclosureGroup(lang("查看详情", "Show details"), isExpanded: $details) {
+                            OutputText(value: result.output).frame(height: 70)
+                        }
+                    }
+                } else if !review.canConfirm {
+                    Text(review.plan.requiresTerminal == true
+                         ? lang("此操作需要管理员权限，请联系这台 Mac 的管理员。", "Ask an administrator of this Mac to help remove the app.")
+                         : lang("无法安全卸载，未更改任何文件。请刷新后重试。", "No files changed. Refresh and try again."))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(lang("卸载 \(selection.preview.app.name)？", "Uninstall \(selection.preview.app.name)?"))
+                        .font(.headline).lineLimit(2).truncationMode(.middle)
+                    Text(selection.removalSummary(lang)).fixedSize(horizontal: false, vertical: true)
+                        .font(.system(size: 14, weight: selection.chosen.contains(where: \.personal) ? .semibold : .regular))
+                    Text(lang("请先保存工作，正在运行的应用可能会退出。",
+                              "Save your work first. The app may quit if it’s open."))
+                        .font(.callout).foregroundStyle(colors.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    if review.canConfirm {
+                        Button(lang("确认卸载", "Uninstall"), role: .destructive) {
+                            review.confirm(in: model)
+                            planning = review.executing
+                        }
+                        .accessibilityIdentifier("review.apply")
+                        .buttonStyle(.borderedProminent).tint(Color(rgb: 0xC33B37))
+                        .disabled(model.busy)
+                    }
+                    Button(review.canConfirm ? lang("取消", "Cancel") : lang("完成", "Done"), role: .cancel, action: finish)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("review.cancel")
+                }
+                .controlSize(.large)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: review.executing) { planning = review.executing }
     }
 }
 
@@ -348,14 +475,10 @@ private struct PreviewFailure: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label {
-                Text(lang("无法生成卸载计划", "Unable to preview")).font(.headline)
+                Text(lang("暂时无法卸载这个应用", "Can’t uninstall this app right now")).font(.headline)
             } icon: {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(colors.orange)
             }
-            Text(verbatim: String(message.prefix { !$0.isNewline }))
-                .foregroundStyle(colors.secondary)
-                .lineLimit(3)
-                .textSelection(.enabled)
             Text(lang("尚未卸载任何文件。可重试，或刷新应用列表后重新选择。",
                       "Nothing was removed. Retry or refresh the list and select the app again."))
                 .font(.callout).foregroundStyle(colors.secondary)
@@ -389,6 +512,7 @@ private struct ResidualList: View {
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     @Binding var selection: ResidualSelection
+    let locked: Bool
     @ViewState private var expanded: Set<ResidualGroup> = []
     @ViewState private var showSkipped = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -430,7 +554,8 @@ private struct ResidualList: View {
                     }
                     .padding(.horizontal, 15)
                     .background(colors.grouped, in: RoundedRectangle(cornerRadius: 11))
-                    Text(lang("只移除勾选项。建议保留个人数据。", "Only checked items will be removed. Consider keeping personal data."))
+                    Text(locked ? lang("可展开查看文件。要更改选择，请先取消。", "Expand to inspect files. Cancel to change your selection.") :
+                         lang("只移除勾选项。建议保留个人数据。", "Only checked items will be removed. Consider keeping personal data."))
                         .font(.system(size: 13)).foregroundStyle(colors.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -438,8 +563,7 @@ private struct ResidualList: View {
                     excludedPaths(skipped)
                 }
                 if selection.preview.requiresAdmin {
-                    Text(lang("此应用需要管理员授权，请在终端使用 ma remove。",
-                              "This app requires authorization. Use ma remove in Terminal."))
+                    Text(lang("卸载这个应用可能需要管理员帮助。", "You may need an administrator to remove this app."))
                         .font(.system(size: 13))
                         .foregroundStyle(colors.secondary).padding(.vertical, 10)
                 }
@@ -493,7 +617,7 @@ private struct ResidualList: View {
                 Toggle(group.title(lang), isOn: Binding(
                     get: { count == items.count }, set: { selection.set(items, $0) }
                 ))
-                .labelsHidden().accessibilityIdentifier("app.kind." + group.id)
+                .labelsHidden().disabled(locked).accessibilityIdentifier("app.kind." + group.id)
                 Button {
                     if open { expanded.remove(group) } else { expanded.insert(group) }
                 } label: {
@@ -518,7 +642,7 @@ private struct ResidualList: View {
                     HStack(alignment: .firstTextBaseline) {
                         Toggle(item.path, isOn: Binding(get: { selection.paths.contains(item.path) },
                                                         set: { selection.set([item], $0) }))
-                            .labelsHidden()
+                            .labelsHidden().disabled(locked)
                             .accessibilityIdentifier("app.path." + item.path)
                         Text(verbatim: item.path).font(.system(size: 12, design: .monospaced))
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

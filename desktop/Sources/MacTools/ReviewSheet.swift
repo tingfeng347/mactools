@@ -5,9 +5,9 @@ import SwiftUI
 @MainActor @Observable
 final class ReviewSession: Identifiable {
     enum Kind {
-        case uninstall(name: String, personal: Bool)
-        case clean(count: Int)
-        case packages(PackageAction, Int)
+        case uninstall
+        case clean([CleanCategory])
+        case remove([SoftwareUpdate])
     }
 
     let id = UUID()
@@ -25,7 +25,13 @@ final class ReviewSession: Identifiable {
     }
 
     var canConfirm: Bool {
-        if case .packages(.update, _) = kind { return false }
+        switch kind {
+        case .clean(let chosen):
+            guard !chosen.isEmpty else { return false }
+        case .remove(let items):
+            guard plan.matches(items) else { return false }
+        case .uninstall: break
+        }
         return plan.canApply && plan.requiresTerminal != true
             && !plan.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !executing && !closed
@@ -58,149 +64,141 @@ final class ReviewSession: Identifiable {
 }
 
 struct ReviewSheet: View {
-    enum Outcome {
-        case cancelled, attempted, terminal
-    }
+    enum Outcome { case cancelled, attempted }
 
     @Environment(DesktopModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
+    @ViewState private var expanded = false
     let session: ReviewSession
     let finished: (Outcome) -> Void
 
+    private var cleaning: Bool {
+        if case .clean = session.kind { return true }
+        return false
+    }
+
     private var title: String {
         if let result = session.result {
-            return result.success ? lang("操作完成", "Completed") : lang("操作未完成", "Operation failed")
+            if result.success { return cleaning ? lang("清理完成", "Cleanup complete") : lang("卸载完成", "Uninstall complete") }
+            return cleaning ? lang("清理未完成", "Cleanup incomplete") : lang("卸载未完成", "Uninstall incomplete")
+        }
+        if session.executing { return cleaning ? lang("正在清理…", "Cleaning…") : lang("正在卸载…", "Uninstalling…") }
+        if !session.canConfirm {
+            return cleaning ? lang("没有可清理的内容", "Nothing to clean") : lang("无法卸载", "Can’t uninstall")
         }
         switch session.kind {
-        case .packages(let action, let count):
-            return action.verb(lang) + lang(" \(count) 个软件包", " \(count) package\(count == 1 ? "" : "s")")
-        case .uninstall(let name, _): return lang("卸载 ", "Uninstall ") + name
-        case .clean(let count): return lang("清理计划 · \(count) 项", "Cleanup plan · \(count) selected")
+        case .clean(let rows):
+            return lang("清理所选的 \(rows.count) 项？", "Clean \(rows.count) selected item\(rows.count == 1 ? "" : "s")?")
+        case .remove(let rows):
+            return lang("卸载所选的 \(rows.count) 项软件？", "Uninstall \(rows.count) selected package\(rows.count == 1 ? "" : "s")?")
+        case .uninstall: return lang("卸载应用", "Uninstall app")
         }
     }
 
-    private var warning: String {
-        switch session.kind {
-        case .packages(let action, _):
-            action == .remove
-                ? lang("请先保存工作。卸载后依赖这些软件的程序可能无法运行。", "Save your work. Other apps may rely on these packages.")
-                : lang("请确认软件名称及来源。Homebrew 可能同时安装或更新必要的依赖。", "Check the names and sources. Homebrew may also install or update required dependencies.")
-        case .uninstall(_, true):
-            lang("请先保存工作，运行中的应用可能被强制退出。包含个人数据，请确认备份并核对路径。",
-                 "Save your work first. The app may be forced to quit. Personal data included. Check your backup and paths.")
-        case .uninstall:
-            lang("请先保存工作，运行中的应用可能被强制退出。请核对下列路径。",
-                 "Save your work first. The app may be forced to quit. Verify the paths below.")
-        case .clean:
-            lang("下列操作可能无法撤销。扫描大小仅供参考。", "Some actions cannot be undone. Scanned sizes are estimates.")
+    private var hint: String {
+        if let result = session.result {
+            return result.success ? lang("已处理你选择的项目。", "The selected items were processed.")
+                : lang("部分内容可能已经更改。请刷新列表后再试。", "Some items may have changed. Refresh the list and try again.")
         }
-    }
-
-    private var previewHeight: CGFloat {
-        guard case .packages = session.kind, let rows = session.plan.packages,
-              session.result?.success != false, session.plan.note?.isEmpty != false else { return 276 }
-        return min(276, max(72, CGFloat(rows.count) * 58 + 10))
-    }
-
-    private var destructive: Bool {
-        if case .packages(let action, _) = session.kind { return action == .remove }
-        return true
-    }
-
-    private var confirmTitle: String {
-        switch session.kind {
-        case .packages(let action, _): lang("确认", "") + action.verb(lang)
-        case .uninstall: lang("确认卸载", "Uninstall")
-        case .clean: lang("确认清理", "Clean")
+        if session.plan.requiresTerminal == true {
+            return lang("这个操作需要管理员帮助，未更改任何文件。",
+                        "This action needs an administrator. No files were changed.")
         }
-    }
-
-    private func reopenInTerminal() {
-        let command: String
-        switch session.kind {
-        case .packages: return
-        case .uninstall: command = "remove"
-        case .clean: command = "clean"
+        if !session.canConfirm {
+            return cleaning ? lang("未更改任何文件。可以返回选择其他项目。", "No files were changed. Try another category.")
+                : lang("软件列表已变化，请刷新后重试。", "The software list changed. Refresh and try again.")
         }
-        session.close()
-        dismiss()
-        finished(.terminal)
-        model.terminal([command])
+        return cleaning
+            ? lang("部分内容删除后无法恢复，请检查所选项目。", "Some files can’t be recovered. Check the selected items.")
+            : lang("请先保存工作。依赖这些软件的应用可能无法使用。", "Save your work. Other apps may depend on this software.")
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Text(title).font(.title2.bold()).lineLimit(2).textSelection(.enabled)
-            if session.result == nil {
-                HStack {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(colors.orange)
-                    Text(warning).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    if let size = session.plan.size {
-                        Text("≈ " + Metric.size(size)).fontWeight(.semibold)
-                    }
-                }
-            }
-            Group {
-                if case .packages(let action, _) = session.kind,
-                   let rows = session.plan.packages, session.result?.success != false {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            if let note = session.plan.note, !note.isEmpty {
-                                Text(verbatim: note).foregroundStyle(colors.secondary)
-                                    .fixedSize(horizontal: false, vertical: true).padding(.vertical, 10)
-                            }
-                            ForEach(rows) { row in
-                                PackageLabel(row: row, action: action, reviewing: true).frame(minHeight: 56)
-                                Rule()
-                            }
-                        }
-                        .padding(.horizontal, 15)
-                    }
-                } else {
-                    OutputText(value: session.result?.output ?? session.plan.output)
-                }
-            }
-            .frame(height: previewHeight)
-            .background(colors.card, in: RoundedRectangle(cornerRadius: 12))
-            .id(session.result != nil)
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
-                if session.executing {
+                Text(title).font(.system(size: 19, weight: .semibold))
+                Spacer()
+                if session.canConfirm, let size = session.plan.size {
+                    Text("≈ " + Metric.size(size)).monospacedDigit().foregroundStyle(colors.secondary)
+                }
+            }
+            if session.executing {
+                HStack {
                     ProgressView().controlSize(.small)
-                    Text(lang("正在执行，请勿关闭窗口…", "Working. Please leave this window open."))
-                } else {
-                    if session.result == nil && !session.canConfirm {
-                        Text(lang("此计划仅供预览", "Preview only")).foregroundStyle(colors.secondary)
+                    Text(lang("完成前请保持窗口打开。", "Keep this window open until it finishes."))
+                }
+            } else {
+                Text(hint).foregroundStyle(colors.secondary).fixedSize(horizontal: false, vertical: true)
+                if session.canConfirm { selection }
+                let value = session.result?.output ?? session.plan.output
+                if session.result?.success != true, !value.isEmpty {
+                    DisclosureGroup(lang("查看详情", "Show details"), isExpanded: $expanded) {
+                        OutputText(value: value).frame(height: 130)
                     }
+                    .font(.callout).accessibilityIdentifier("review.details")
+                }
+                HStack {
                     Spacer()
-                    Button(session.result == nil ? lang("取消", "Cancel") : lang("完成", "Done"), role: .cancel) {
+                    Button(session.canConfirm ? lang("取消", "Cancel") : lang("完成", "Done"), role: .cancel) {
                         session.close()
                         dismiss()
                         finished(session.result == nil ? .cancelled : .attempted)
                     }
                     .accessibilityIdentifier("review.cancel")
                     .keyboardShortcut(.cancelAction)
-                    if session.result == nil, session.plan.requiresTerminal == true {
-                        Button(lang("在终端重新选择", "Reselect in Terminal"), action: reopenInTerminal)
-                            .accessibilityIdentifier("review.terminal")
-                    } else if session.result == nil {
-                        Button(confirmTitle, role: destructive ? .destructive : nil) {
+                    if session.canConfirm {
+                        Button(cleaning ? lang("确认清理", "Clean") : lang("确认卸载", "Uninstall"), role: .destructive) {
+                            expanded = false
                             session.confirm(in: model)
                         }
-                        .disabled(!session.canConfirm || model.busy)
+                        .disabled(model.busy)
+                        .buttonStyle(.borderedProminent).tint(Color(rgb: 0xC33B37))
                         .accessibilityIdentifier("review.apply")
                     }
                 }
+                .controlSize(.large)
             }
-            .controlSize(.large)
-            .frame(height: 36)
         }
-        .padding(24)
-        .frame(width: 660)
+        .padding(22).frame(width: 520)
         .interactiveDismissDisabled()
         .onDisappear { session.close() }
+    }
+
+    @ViewBuilder private var selection: some View {
+        switch session.kind {
+        case .clean(let rows):
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id { Rule() }
+                        HStack(spacing: 12) {
+                            Image(systemName: row.section.symbol).foregroundStyle(row.section.color(colors)).frame(width: 21)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.name).fontWeight(.medium).lineLimit(1)
+                                Text(row.detail).font(.callout).foregroundStyle(colors.secondary).lineLimit(2)
+                            }
+                            Spacer()
+                        }.frame(minHeight: 60)
+                    }
+                }.padding(.horizontal, 14)
+            }
+            .frame(height: min(195, CGFloat(rows.count) * 66))
+            .background(colors.grouped, in: RoundedRectangle(cornerRadius: 10))
+        case .remove(let rows):
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id { Rule() }
+                        PackageLabel(row: row, action: .remove, reviewing: true).frame(minHeight: 56)
+                    }
+                }.padding(.horizontal, 14)
+            }
+            .frame(height: min(180, CGFloat(rows.count) * 58))
+            .background(colors.grouped, in: RoundedRectangle(cornerRadius: 10))
+        case .uninstall: EmptyView() // Application removal is reviewed inline.
+        }
     }
 }
 

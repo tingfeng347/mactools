@@ -11,22 +11,24 @@ def diagnose(channel):
         'dependency: python3': text('内置运行环境', 'Python runtime'),
         'dependency: fzf': text('可选搜索工具 fzf', 'Optional search tool fzf'),
         'dependency: curl': text('下载工具 curl', 'Download tool curl'),
-        'dependency: brew': 'Homebrew',
+        'dependency: brew': text('软件安装服务', 'Software installation'),
         'platform / architecture': text('系统与处理器', 'System and processor'),
-        'Homebrew prefix': text('Homebrew 安装路径', 'Homebrew location'),
-        'Homebrew prefix / CPU': text('Homebrew 路径与架构', 'Homebrew architecture'),
-        'Xcode Command Line Tools': text('Xcode 命令行工具', 'Xcode Command Line Tools'),
-        'Homebrew doctor': text('Homebrew 环境', 'Homebrew environment'),
-        'Homebrew list: formula': text('命令行工具列表', 'Command-line tools'),
+        'Homebrew prefix': text('软件安装位置', 'Installation folder'),
+        'Xcode Command Line Tools': text('开发工具', 'Developer tools'),
+        'Homebrew doctor': text('软件安装检查', 'Installation check'),
+        'Homebrew list: formula': text('已安装的工具', 'Installed tools'),
         'Homebrew list: cask': text('应用列表', 'Applications'),
-        'mactools catalog cache': text('软件目录缓存', 'Catalog cache'),
-        'Homebrew cache path': text('Homebrew 缓存目录', 'Homebrew cache location'),
+        'Homebrew cache path': text('下载位置', 'Download location'),
         'Homebrew API': text('网络连接 · 软件目录', 'Network · Catalog'),
         'Homebrew registry': text('网络连接 · 下载服务', 'Network · Downloads'),
     }
     checks = []
 
     def record(status, label):
+        # Desktop searches use a live catalog, not the terminal selector cache.
+        # Optional CLI components and custom prefixes remain in the full report.
+        if label in ('mactools catalog cache', 'dependency: fzf', 'Homebrew prefix / CPU'):
+            return
         hint = ''
         if status in ('WARN', 'FAIL'):
             if label in ('Homebrew API', 'Homebrew registry'):
@@ -37,10 +39,14 @@ def diagnose(channel):
             elif label == 'Xcode Command Line Tools':
                 hint = text('编译开发工具可能需要安装 Xcode 命令行工具。',
                             'Building software may require Xcode Command Line Tools.')
-            elif label == 'mactools catalog cache':
-                hint = text('目录缓存尚未建立或已过期。', 'The catalog cache is missing or outdated.')
+            elif label in ('Homebrew list: formula', 'Homebrew list: cask'):
+                hint = text('暂时无法读取已安装的软件。请等安装或更新结束后再刷新。',
+                            'Can’t read installed software. Wait for installs or updates to finish, then refresh.')
+            elif label == 'Homebrew doctor':
+                hint = text('如果安装和更新正常，可以忽略此提示。遇到问题时可展开检查详情。',
+                            'If installs and updates work, you can ignore this notice. See check details if they fail.')
             else:
-                hint = text('请展开详细报告查看原因。', 'See the detailed report for the cause.')
+                hint = text('请稍后重新检查。如仍有问题，可展开检查详情。', 'Try again later. Expand the details if the problem persists.')
         checks.append(dict(id=label, title=labels.get(label, label), status=status, detail=hint))
 
     status = doctor(SimpleNamespace(timeout=10, offline=False, formula=False, cask=False),

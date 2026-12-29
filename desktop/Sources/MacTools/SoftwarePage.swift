@@ -86,7 +86,8 @@ struct SoftwarePage: View {
     }
 
     @ViewState private var loadedRevision: Int?
-    private var locked: Bool { filtering || pending != nil || model.applying || checking || (model.updating && action != .update) }
+    @ViewState private var loadedAction: PackageAction?
+    private var locked: Bool { filtering || pending != nil || model.applying || checking || (model.updating && action == .remove) }
     private var unavailable: Set<String> {
         model.queue.reservedIDs.union(model.queue.completedIDs)
     }
@@ -147,10 +148,11 @@ struct SoftwarePage: View {
             inspected = nil
             showInspector = false
         }
-        .task(id: "\(action.id)-\(model.refresh)-\(action == .update ? model.queue.revision : 0)") {
+        .task(id: "\(action.id)-\(model.refresh)-\(model.queue.revision)") {
             let revision = model.queue.revision
-            let preserve = loadedRevision != nil && loadedRevision != revision && action == .update && checkedAt != nil
+            let preserve = loadedAction == action && loadedRevision != revision && action != .remove
             loadedRevision = revision
+            loadedAction = action
             await load(preserveSelection: preserve)
         }
         .onChange(of: onlySelected) { requestFilter() }
@@ -298,33 +300,25 @@ struct SoftwarePage: View {
     private var install: some View {
         let compact = workspace.compact
         let showingDetail = inspected != nil && (!compact || showInspector)
+        let running = model.queue.runningUpdateIDs
+        let reserved = model.queue.reservedIDs
+        let completed = model.queue.completedIDs
+        let status: (SoftwareUpdate) -> String? = { row in
+            running.contains(row.id) ? lang("安装中", "Installing") :
+                reserved.contains(row.id) ? lang("等待安装", "Waiting") :
+                completed.contains(row.id) ? lang("已安装", "Installed") : nil
+        }
         return HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 controls
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(visible.prefix(limit)) { row in
-                            let selected = selection.ids.contains(row.id)
-                            let viewing = inspected?.id == row.id
-                            Button {
+                            InstallRow(row: row, viewing: inspected?.id == row.id, added: selection.ids.contains(row.id),
+                                       status: status(row), locked: locked) {
                                 inspected = row
                                 showInspector = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    PackageLabel(row: row, action: .install)
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.action)
-                                            .accessibilityLabel(lang("已加入清单", "Added to selection"))
-                                    }
-                                }
-                                .contentShape(Rectangle())
-                                .padding(.horizontal, 10)
-                                .frame(height: 62)
-                            }
-                            .buttonStyle(HoverStyle(selected: viewing))
-                            .accessibilityIdentifier("software.row." + row.id)
-                            .accessibilityAddTraits(viewing ? .isSelected : [])
-                            if !viewing { Rule().padding(.leading, 63) }
+                            } install: { prepare([row]) }
                         }
                         if visible.count > limit {
                             Button(lang("显示更多", "Show more")) { limit += 100 }
@@ -343,7 +337,7 @@ struct SoftwarePage: View {
             .accessibilityHidden(compact && showingDetail)
             if !compact { Rule(vertical: true).padding(.bottom, 12) }
             if showingDetail, let row = inspected {
-                InstallInspector(row: row, added: selection.ids.contains(row.id),
+                InstallInspector(row: row, added: selection.ids.contains(row.id), status: status(row),
                                  compact: compact, locked: locked) {
                     showInspector = false
                 } single: {
@@ -446,8 +440,10 @@ struct SoftwarePage: View {
             selection = PackageSelection(rows: [])
         }
         visible = []
-        inspected = nil
-        showInspector = false
+        if !preserveSelection {
+            inspected = nil
+            showInspector = false
+        }
         checkedAt = nil
         filterID &+= 1
         checking = true
@@ -485,19 +481,19 @@ struct SoftwarePage: View {
 
     private func prepare(_ items: [SoftwareUpdate]) {
         guard !locked, review == nil, !items.isEmpty else { return }
-        if action == .update {
-            guard model.queue.submit(items, language: lang) else { return }
+        if action == .update || action == .install {
+            guard model.queue.submit(items, action: action, language: lang) else { return }
             selection.remove(Set(items.map(\.id)))
             return
         }
-        let mode = action
+        guard action == .remove else { return }
         let bridge = Bridge(language: lang.rawValue)
         pending = bridge
         Task {
             do {
-                let plan = try await bridge.reviewPackages(mode, items: items)
+                let plan = try await bridge.reviewPackages(.remove, items: items)
                 guard bridge === pending else { return }
-                review = ReviewSession(.packages(mode, items.count), plan: plan, owner: bridge)
+                review = ReviewSession(.remove(items), plan: plan, owner: bridge)
             } catch {
                 guard bridge === pending else { return }
                 bridge.cancel()
@@ -630,7 +626,9 @@ struct PackageLabel: View {
         HStack(spacing: 14) {
             PackageIcon(row: row).frame(width: 42, height: 42)
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: displayName).font(.system(size: 16, weight: .semibold)).truncationMode(.middle)
+                Text(verbatim: displayName).font(.system(size: action == .install ? 15 : 16, weight: .semibold))
+                    .lineLimit(action == .install ? 2 : 1).truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: subtitle).font(.system(size: 13.5)).foregroundStyle(colors.secondary)
                     .truncationMode(.middle)
             }
@@ -641,11 +639,55 @@ struct PackageLabel: View {
     }
 }
 
+private struct InstallRow: View {
+    @Environment(\.palette) private var colors
+    @Environment(\.language) private var lang
+    let row: SoftwareUpdate
+    let viewing: Bool
+    let added: Bool
+    let status: String?
+    let locked: Bool
+    let inspect, install: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: inspect) {
+                HStack(spacing: 5) {
+                    PackageLabel(row: row, action: .install)
+                    if added {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(colors.action)
+                            .accessibilityLabel(lang("已加入清单", "Added to selection"))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("software.row." + row.id)
+            .accessibilityAddTraits(viewing ? .isSelected : [])
+            if let status {
+                Text(status).font(.callout.weight(.medium)).foregroundStyle(colors.secondary)
+                    .accessibilityIdentifier("software.status." + row.id)
+            } else {
+                Button(lang("安装", "Install"), action: install)
+                    .buttonStyle(RowActionStyle())
+                    .disabled(locked)
+                    .accessibilityLabel(lang("安装 ", "Install ") + row.name)
+                    .accessibilityIdentifier("software.installNow." + row.id)
+            }
+        }
+        .padding(.horizontal, 10)
+        .modifier(SelectionBackground(selected: viewing))
+        .overlay(alignment: .bottom) { if !viewing { Rule().padding(.leading, 66) } }
+    }
+}
+
 private struct InstallInspector: View {
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     let row: SoftwareUpdate
     let added: Bool
+    let status: String?
     let compact: Bool
     let locked: Bool
     let back: () -> Void
@@ -671,16 +713,22 @@ private struct InstallInspector: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(verbatim: info.flatMap { $0.title.isEmpty ? nil : $0.title } ?? row.name)
                                 .font(.system(size: 25, weight: .bold)).lineLimit(2).truncationMode(.middle)
-                            Text(verbatim: row.source + " · " + row.name)
-                                .foregroundStyle(colors.secondary).lineLimit(2).textSelection(.enabled)
+                            if let info, !info.title.isEmpty, info.title.caseInsensitiveCompare(row.name) != .orderedSame {
+                                Text(verbatim: row.name).foregroundStyle(colors.secondary)
+                                    .lineLimit(2).textSelection(.enabled)
+                            }
                             HStack(spacing: 14) {
-                                Button(lang("安装", "Install"), action: single)
-                                    .buttonStyle(PrimaryStyle())
-                                    .accessibilityIdentifier("software.single." + row.id)
-                                Button(added ? lang("移出清单", "Remove from list") : lang("加入清单", "Add to list"), action: add)
-                                    .buttonStyle(.borderless)
-                                    .foregroundStyle(colors.action)
-                                    .accessibilityIdentifier("software.add." + row.id)
+                                if let status {
+                                    Text(status).foregroundStyle(colors.action).fontWeight(.medium)
+                                } else {
+                                    Button(lang("安装", "Install"), action: single)
+                                        .buttonStyle(PrimaryStyle())
+                                        .accessibilityIdentifier("software.single." + row.id)
+                                    Button(added ? lang("移出清单", "Remove from list") : lang("加入清单", "Add to list"), action: add)
+                                        .buttonStyle(.borderless)
+                                        .foregroundStyle(colors.action)
+                                        .accessibilityIdentifier("software.add." + row.id)
+                                }
                             }
                             .disabled(locked)
                         }
@@ -724,7 +772,9 @@ private struct InstallInspector: View {
                 .padding(.top, 14).padding(.bottom, 10)
             }
             .accessibilityIdentifier("software.detail." + row.id)
-            Label(lang("安装前会再次确认", "Review before installing"), systemImage: "checkmark.shield")
+            Label(lang("安装会在后台进行，完成后在窗口右上角提醒你。",
+                       "Installs run in the background. Look for the result in the top-right corner."),
+                  systemImage: "arrow.down.circle")
                 .font(.callout).foregroundStyle(colors.secondary)
         }
         .padding(.horizontal, 24).padding(.vertical, 18)

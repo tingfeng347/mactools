@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import MacTools
 
+private let testCategory = CleanCategory(id: "cache", name: "Cache", group: "app", detail: "Files", size: nil)
+
 private func app(name: String = "Example", version: String = "1.0", bundle: String = "org.example.app",
                  store: Bool = false, size: Int64? = 123) -> InstalledApp {
     InstalledApp(id: "abc", name: name, path: "/Applications/Example.app", version: version,
@@ -81,13 +83,13 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     let source = Bridge(language: "zh")
     for plan in [ReviewedPlan(output: "Administrator required", size: nil, canApply: false),
                  ReviewedPlan(output: "\n ", size: nil, canApply: true)] {
-        let blocked = ReviewSession(.clean(count: 1), plan: plan, owner: source)
+        let blocked = ReviewSession(.clean([testCategory]), plan: plan, owner: source)
         blocked.confirm(in: model)
         #expect(!blocked.executing)
         #expect(!model.applying)
     }
     let plan = ReviewedPlan(output: "preview", size: 1, canApply: true)
-    let closed = ReviewSession(.clean(count: 1), plan: plan, owner: source)
+    let closed = ReviewSession(.clean([testCategory]), plan: plan, owner: source)
     #expect(closed.canConfirm)
     closed.close()
     closed.confirm(in: model)
@@ -113,7 +115,7 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
 
 @Test @MainActor func terminalAuthorizationAlwaysDisablesNativeConfirmation() {
     let plan = ReviewedPlan(output: "preview", size: nil, canApply: true, requiresTerminal: true)
-    let review = ReviewSession(.clean(count: 1), plan: plan, owner: Bridge(language: "en"))
+    let review = ReviewSession(.clean([testCategory]), plan: plan, owner: Bridge(language: "en"))
     #expect(!review.canConfirm)
 }
 
@@ -141,7 +143,7 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     model.navigate(to: .monitor)
     #expect(model.page == .monitor)
     let plan = ReviewedPlan(output: "Example", size: nil, canApply: true)
-    let second = ReviewSession(.clean(count: 1), plan: plan, owner: Bridge(language: "zh"))
+    let second = ReviewSession(.clean([testCategory]), plan: plan, owner: Bridge(language: "zh"))
     second.confirm(in: model)
     #expect(!second.executing)
     for _ in 0..<500 where model.updating { await Task.yield() }
@@ -149,4 +151,34 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     #expect(model.queue.notice == model.queue.recent.first?.id)
     #expect(model.lastUpdate?.result?.success == true)
     #expect(model.refresh == 0 && model.queue.revision == 1)
+}
+
+@Test func removalScopeUsesPlainLanguageAndReflectsSensitiveChoices() {
+    let personal = Residual(path: "/private/personal", kind: "data", size: 11, personal: true, selected: false)
+    let local = UninstallPreview(app: app(), source: "Local", leftovers: [personal],
+                                 requiresAdmin: false, output: "preview /private/test\n brew uninstall")
+    var selection = ResidualSelection(local)
+    #expect(selection.removalSummary(.zh).contains("废纸篓"))
+    #expect(selection.removalSummary(.zh).contains("保留"))
+    #expect(!selection.removalSummary(.zh).contains("/private/"))
+    selection.set([personal], true)
+    #expect(selection.removalSummary(.zh).contains("个人数据"))
+    #expect(selection.removalSummary(.en).contains("personal"))
+    #expect(!selection.removalSummary(.zh).contains("保留"))
+    let managed = UninstallPreview(app: app(), source: "Homebrew", leftovers: [],
+                                   requiresAdmin: false, output: "brew uninstall")
+    let description = ResidualSelection(managed).removalSummary(.zh)
+    #expect(!description.contains("废纸篓"))
+    #expect(!description.contains("brew uninstall"))
+}
+
+@Test @MainActor func destructiveActionsRequireACompleteSelection() {
+    let source = Bridge(language: "zh")
+    let item = SoftwareUpdate(name: "demo", source: "formula", current: "1", target: "-")
+    let wrong = SoftwareUpdate(name: "demo", source: "cask", current: "1", target: "-")
+    let plan = ReviewedPlan(output: "demo", size: nil, canApply: true, packages: [item])
+    #expect(!ReviewSession(.clean([]), plan: plan, owner: source).canConfirm)
+    #expect(!ReviewSession(.remove([]), plan: plan, owner: source).canConfirm)
+    #expect(!ReviewSession(.remove([wrong]), plan: plan, owner: source).canConfirm)
+    #expect(ReviewSession(.remove([item]), plan: plan, owner: source).canConfirm)
 }

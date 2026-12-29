@@ -44,10 +44,10 @@ struct SettingsPage: View {
                             }
                             .frame(height: compact ? 62 : 73)
                         }
-                        section(lang("软件更新", "Software updates")) {
+                        section(lang("安装与更新", "Installs and updates")) {
                             HStack {
-                                label("bell", lang("后台更新", "Background updates"),
-                                      subtitle: lang("更新会按顺序执行，结果显示在窗口右上角。", "Updates run in order. Results appear in the top-right corner."))
+                                label("bell", lang("后台任务", "Background tasks"),
+                                      subtitle: lang("安装与更新会按顺序进行，结果显示在窗口右上角。", "Installs and updates run in order. Results appear in the top-right corner."))
                                 Spacer(minLength: 8)
                             }
                             .frame(height: compact ? 61 : 70)
