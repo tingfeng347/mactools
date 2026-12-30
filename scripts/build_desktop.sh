@@ -5,30 +5,47 @@ cd "$(dirname "$0")/.."
 root=$PWD
 mode=${1:-release}
 case "$mode" in
-    debug|release) ;;
-    *) echo "Usage: scripts/build_desktop.sh [debug|release]" >&2; exit 2 ;;
+    debug|release|universal) ;;
+    *) echo "Usage: scripts/build_desktop.sh [debug|release|universal]" >&2; exit 2 ;;
 esac
 version=$(sed -nE 's/^VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' bin/mactools.py)
 [[ -n "$version" ]] || { echo "Missing mactools version." >&2; exit 1; }
 
-swift build --package-path desktop --configuration "$mode"
-binaries=$(swift build --package-path desktop --configuration "$mode" --show-bin-path)
 build="$root/desktop/.build"
+mkdir -p "$build"
 stage=$(mktemp -d "$build/.bundle.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/MacTools.app"
 resources="$app/Contents/Resources"
 mkdir -p "$app/Contents/MacOS" "$resources/Bridge" "$resources/bin"
-cp "$binaries/MacTools" "$app/Contents/MacOS/"
+if [[ "$mode" == universal ]]; then
+    for arch in arm64 x86_64; do
+        args=(--package-path desktop --configuration release -Xswiftc -DMACTOOLS_BUNDLED --scratch-path "$build/universal-$arch"
+              --triple "$arch-apple-macosx14.0")
+        swift build "${args[@]}"
+        binary="$(swift build "${args[@]}" --show-bin-path)/MacTools"
+        lipo "$binary" -verify_arch "$arch"
+        cp "$binary" "$stage/MacTools-$arch"
+    done
+    lipo -create "$stage/MacTools-arm64" "$stage/MacTools-x86_64" -output "$app/Contents/MacOS/MacTools"
+    for arch in arm64 x86_64; do
+        lipo "$app/Contents/MacOS/MacTools" -verify_arch "$arch"
+    done
+else
+    swift build --package-path desktop --configuration "$mode" -Xswiftc -DMACTOOLS_BUNDLED
+    binaries=$(swift build --package-path desktop --configuration "$mode" --show-bin-path)
+    cp "$binaries/MacTools" "$app/Contents/MacOS/"
+fi
 sed "s/LOCAL_VERSION/$version/g" desktop/Resources/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 cp desktop/Bridge/*.py "$resources/Bridge/"
 cp bin/ma bin/mactools*.py bin/mactools_mole.zip "$resources/bin/"
 cp NOTICE.md LICENSE "$resources/"
 
-if [[ "$mode" == release ]]; then
-    # Use a clean distribution, never the developer's site-packages.
-    case "$(uname -m)" in
+unpack_runtime() {
+    local arch=$1 output=$2 cpu digest archive url
+    mkdir -p "$output"
+    case "$arch" in
         arm64) cpu=aarch64; digest=2f11b8aa3726bdbd87dd9eb76568412faddf4f47e26913fa45d6a2e424972acd ;;
         x86_64) cpu=x86_64; digest=b78a4c479f1964ec484880bee567568266f68da102269fb93a05fe8716b45f91 ;;
         *) echo "Unsupported build architecture" >&2; exit 1 ;;
@@ -42,10 +59,21 @@ if [[ "$mode" == release ]]; then
         mv "$stage/runtime.tar.gz" "$archive"
     fi
     echo "$digest  $archive" | shasum -a 256 -c -
-    tar -xzf "$archive" -C "$resources" --exclude '*/__pycache__' --exclude '*/site-packages/*' --exclude '*/ensurepip/*' \
+    tar -xzf "$archive" -C "$output" --exclude '*/config-3.12-darwin/*' \
+        --exclude '*/__pycache__' --exclude '*/site-packages/*' --exclude '*/ensurepip/*' \
         --exclude '*/lib-dynload/_tkinter*' python/bin/python3.12 python/bin/python3 \
         python/lib/libpython3.12.dylib python/lib/python3.12
+}
+
+if [[ "$mode" != debug ]]; then
     runtime="$resources/python"
+    if [[ "$mode" == universal ]]; then
+        unpack_runtime arm64 "$resources"
+        unpack_runtime x86_64 "$stage/intel"
+        python3 -I -B scripts/universal_python.py "$runtime" "$stage/intel/python"
+    else
+        unpack_runtime "$(uname -m)" "$resources"
+    fi
     chmod -R go-w "$runtime"
     find "$runtime/lib" -type f \( -name '*.so' -o -name '*.dylib' \) -exec codesign --force -s - {} +
     codesign --force -s - "$runtime/bin/python3.12"

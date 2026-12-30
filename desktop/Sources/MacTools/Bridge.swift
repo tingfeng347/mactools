@@ -102,9 +102,14 @@ private final class BridgeChild: Sendable {
     let readTimeout: Duration
 
     static var resources: URL {
+        #if MACTOOLS_BUNDLED
+        // Distribution builds must not contain the developer's checkout path.
+        return Bundle.main.resourceURL ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
+        #else
         if Bundle.main.bundleURL.pathExtension == "app", let url = Bundle.main.resourceURL { return url }
         return URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        #endif
     }
 
     init(_ args: [String], language: String) throws {
