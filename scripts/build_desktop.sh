@@ -36,6 +36,10 @@ else
     binaries=$(swift build --package-path desktop --configuration "$mode" --show-bin-path)
     cp "$binaries/MacTools" "$app/Contents/MacOS/"
 fi
+if [[ "$mode" != debug ]]; then
+    # Drop linker debug maps with absolute local paths before signing the app.
+    xcrun strip -S "$app/Contents/MacOS/MacTools"
+fi
 sed "s/LOCAL_VERSION/$version/g" desktop/Resources/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 cp desktop/Bridge/*.py "$resources/Bridge/"
