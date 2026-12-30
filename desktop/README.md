@@ -8,6 +8,12 @@ SwiftUI 桌面端提供总览、实时监控、软件管理、应用卸载、系
 | --- | --- |
 | ![浅色总览](../docs/images/desktop/dashboard-light.png) | ![深色总览](../docs/images/desktop/dashboard-dark.png) |
 
+## 下载与升级
+
+下载 [通用版 DMG](https://github.com/tingfeng347/mactools/releases/latest)，将 MacTools 拖入「应用程序」，或运行 `brew install --cask tingfeng347/tap/mactools-gui`。已通过 Homebrew 安装的用户，请先退出应用，再运行 `brew update` 和 `brew upgrade --cask tingfeng347/tap/mactools-gui`。原生版使用新的应用标识，首次打开时可能需要重新选择偏好设置。
+
+应用使用本地临时签名，尚未通过 Apple 公证，macOS 可能会阻止首次启动。请核对发布页上的 SHA-256 校验值，并参考 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)。
+
 ## 在本机运行
 
 运行需要 macOS 14 或更高版本。构建需要 Swift 6 工具链。软件管理和 Homebrew 清理需要安装 Homebrew。部分终端选择器需要 fzf。请从仓库根目录运行以下命令。
@@ -73,6 +79,8 @@ open desktop/.build/MacTools.app
 卸载涉及退出选中的应用或调用访达时，macOS 可能会请求自动化权限。应用提供了[中英文用途说明](Resources/Info.plist)，用途字段见 [Apple 文档](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription)。拒绝授权或执行出错后，请先刷新并核对现状，再决定是否重试。
 
 ## 开发与验证
+
+运行 `scripts/package_desktop.sh` 可在 `desktop/.build/` 生成通用版 DMG 及其 SHA-256 文件。脚本会构建两种架构的 Swift 可执行文件，分别校验 Python 运行时，再合并各原生模块。
 
 ```bash
 scripts/test_macos.sh

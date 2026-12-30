@@ -11,6 +11,8 @@
 
 ### Homebrew 安装与卸载
 
+桌面版使用独立的 [Homebrew Cask](https://github.com/tingfeng347/homebrew-tap/blob/main/Casks/mactools-gui.rb)，需要 macOS 14 或更高版本。安装用 `brew install --cask tingfeng347/tap/mactools-gui`，升级用 `brew upgrade --cask tingfeng347/tap/mactools-gui`。下方公式提供 `ma` 和快捷命令。
+
 推荐使用 Homebrew 安装，自动配置 Python 与 fzf 依赖：
 
 ```bash

@@ -8,6 +8,12 @@ The SwiftUI app includes Overview, Monitor, Software, Uninstall, Cleanup, Tools 
 | --- | --- |
 | ![Light overview](../docs/images/desktop/dashboard-light.png) | ![Dark overview](../docs/images/desktop/dashboard-dark.png) |
 
+## Download or upgrade
+
+Download the [universal disk image](https://github.com/tingfeng347/mactools/releases/latest) and drag MacTools into Applications, or run `brew install --cask tingfeng347/tap/mactools-gui`. To update an existing cask, quit the app and run `brew update` followed by `brew upgrade --cask tingfeng347/tap/mactools-gui`. The native app has a new bundle identifier. You may need to choose your preferences again.
+
+This is an ad hoc signed build without Apple notarization. macOS may block the first launch. Verify the download against the SHA-256 in the release notes. See [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445).
+
 ## Build locally
 
 The app runs on macOS 14 or later. Building it requires Swift 6. Software management and Homebrew cleanup require Homebrew. Some terminal selectors use fzf. From the repository root, run these commands.
@@ -73,6 +79,8 @@ A dedicated Python process owns each preview. Dismissing a preview, leaving a pa
 macOS may request Automation access to quit selected apps or ask Finder to move them to the Trash. The app includes [localized usage descriptions](Resources/Info.plist) for [Apple events](https://developer.apple.com/documentation/bundleresources/information-property-list/nsappleeventsusagedescription). If access is denied or an operation fails, refresh to check the current state before retrying.
 
 ## Development
+
+Run `scripts/package_desktop.sh` to build a universal disk image and checksum in `desktop/.build/`. It builds the Swift executable for both architectures and verifies both copies of Python before merging their native modules.
 
 ```bash
 scripts/test_macos.sh

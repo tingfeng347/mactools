@@ -33,14 +33,13 @@ mato                         # 实时监控与进程管理
 
 ## SwiftUI 桌面版
 
-在 macOS 14 或更高版本上，可以从源码构建独立的 MacTools 窗口。总览、监控、软件管理、卸载和清理共用现有命令行引擎。设置里可以切换中英文、浅色与深色，以及默认 2 秒的刷新间隔。
+从 [GitHub Releases](https://github.com/tingfeng347/mactools/releases/latest) 下载通用版 DMG，支持 macOS 14 及以上的 Apple Silicon 和 Intel Mac。打开镜像，将 **MacTools** 拖入「应用程序」。也可以用 Homebrew 安装桌面版。
 
 ```bash
-scripts/build_desktop.sh
-open desktop/.build/MacTools.app
+brew install --cask tingfeng347/tap/mactools-gui
 ```
 
-构建需要 Swift 6。Release 版自带 Python，基础功能可直接运行。详见[桌面版截图、权限和测试说明](desktop/README.md)。现有 Homebrew 和脚本安装方式仍只安装命令行工具。
+应用自带 Python，使用本地临时签名，尚未通过 Apple 公证。页面截图、权限说明与源码构建方式见[桌面版指南](desktop/README.md)。命令行工具可按下方说明单独安装。
 
 ## 终端界面
 

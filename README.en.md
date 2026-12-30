@@ -33,14 +33,13 @@ mato                         # Monitor resources and manage processes
 
 ## SwiftUI desktop app
 
-On macOS 14 or later, build MacTools from source to use Overview, Monitor, Uninstall, and Clean with the existing CLI engines. Settings provides English and Simplified Chinese, light and dark appearances, and a refresh interval that defaults to 2 seconds.
+Download the [universal DMG](https://github.com/tingfeng347/mactools/releases/latest) for macOS 14 or later on Apple Silicon or Intel. Open it and drag **MacTools** into **Applications**. You can also install the app with Homebrew.
 
 ```bash
-scripts/build_desktop.sh
-open desktop/.build/MacTools.app
+brew install --cask tingfeng347/tap/mactools-gui
 ```
 
-Build with Swift 6. Release builds include Python. See the [desktop guide](desktop/README.en.md) for screenshots, permissions and tests. The Homebrew and shell installers continue to install only the CLI.
+The app includes Python. Use [the desktop guide](desktop/README.en.md) for permissions, building from source and screenshots. The local build uses an ad hoc signature and is not notarized by Apple. Install the command-line tools separately with the formula below.
 
 ## Terminal interface
 

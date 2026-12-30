@@ -100,7 +100,7 @@ RSS 峰值 22.52 MiB，平均 CPU 占单核 0.43%，5 次按键响应最大 0.86
 
 ## Homebrew 发布接入
 
-源码安装器已包含 `mato` 和三个监控模块。[Homebrew 公式补丁](homebrew-top.patch)面向本分支的公开 CLI，基于 [tap 的 fb43002](https://github.com/tingfeng347/homebrew-tap/blob/fb43002b16f1849a60d9f022e476d41faa4da07d/Formula/mactools.rb)。此公式指向的 [v0.1.20](https://github.com/tingfeng347/mactools/blob/v0.1.20/bin/mactools_packages.py) 还提供桌面端所需的 `--list-json` 和 `--pick`，本分支没有这两个接口。发布前需合并桌面端兼容改动、保留对应的行为测试，更新版本包 URL 和校验值，再运行公式测试。单独应用补丁不会更新源码包。
+[Homebrew 公式](https://github.com/tingfeng347/homebrew-tap/blob/main/Formula/mactools.rb)和源码安装器均提供 `ma top` 与 `mato`。从 v0.2.0 起，命令行同时保留旧版桌面所用的 `--list-json`、`--pick` 和仅用于更新的 `--all`。新桌面版直接调用随包附带的模块。
 
 ## 2026-11-08 kitty 刷新修复与控件
 

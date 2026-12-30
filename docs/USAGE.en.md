@@ -11,6 +11,8 @@ Full details for installation, commands, cleanup scopes, and every feature. For 
 
 ### Homebrew
 
+The desktop app is available as a separate [Homebrew cask](https://github.com/tingfeng347/homebrew-tap/blob/main/Casks/mactools-gui.rb) for macOS 14 or later. Install with `brew install --cask tingfeng347/tap/mactools-gui` or update with `brew upgrade --cask tingfeng347/tap/mactools-gui`. The CLI formula below provides `ma` and its shortcuts.
+
 Install with Homebrew to configure Python and fzf dependencies automatically:
 
 ```bash
