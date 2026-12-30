@@ -1122,6 +1122,30 @@ def select(queries, opts):
         return selected
 
 
+def select_explicit(queries, opts):
+    """Compatibility with v0.1.18–20 clients that send exact SOURCE:NAME pairs."""
+    requested = {}
+    for value in opts.pick:
+        source, sep, name = value.partition(':')
+        if not sep or source not in ('formula', 'cask', 'app') or not name:
+            raise ValueError('Invalid --pick selection; expected SOURCE:NAME')
+        requested[(source, name)] = None
+    opts.refresh = True
+    available = rows(queries, opts)
+    if opts.select_all:
+        return list(available)
+    for row in available:
+        key = row.source, row.name
+        if key not in requested:
+            continue
+        if requested[key] is not None:
+            raise ValueError(text('软件来源不明确，请重新选择。', 'Ambiguous package identity.'))
+        requested[key] = row
+    if not requested or None in requested.values():
+        raise ValueError(text('所选软件已变化，请重新搜索。', 'Selection changed. Search again.'))
+    return list(requested.values())
+
+
 def plan(brew, action, selected):
     operation = {"install": "install", "remove": "uninstall", "update": "upgrade"}[action]
     return [[brew, operation, "--" + source, *sorted({row.name for row in selected if row.source == source})]
@@ -1143,6 +1167,10 @@ def parser():
     result.add_argument("--exact", "-e", action="store_true", help=text("按名称精确匹配（子串）", "Exact name matching (substring)"))
     result.add_argument("--refresh", "-r", action="store_true", help=text("重新查询目录；不会运行 brew update", "Reload names; does not run brew update"))
     result.add_argument("--refresh-index", action="store_true", help=text("仅 update：明确执行 brew update", "update only: explicitly run brew update"))
+    # Previous desktop releases use these flags across CLI upgrades.
+    result.add_argument("--list-json", action="store_true", help=argparse.SUPPRESS)
+    result.add_argument("--pick", action="append", default=[], metavar="SOURCE:NAME", help=argparse.SUPPRESS)
+    result.add_argument("--all", dest="select_all", action="store_true", help=argparse.SUPPRESS)
     result.add_argument("--list", action="store_true", help=text("仅列出；不写入工具缓存", "List only; do not write tool cache"))
     result.add_argument("--dry-run", action="store_true", help=text("选择后只打印计划，不修改软件或工具缓存", "Select and print plan without changing packages or tool cache"))
     result.add_argument("--yes", "-y", action="store_true", help=text("只跳过 mactools 确认", "Skip only mactools confirmation"))
@@ -1169,6 +1197,17 @@ def main(argv):
         raise ValueError("--scan-timeout must be a positive finite number")
     if opts.scan_timeout != 120 and opts.action != 'remove':
         raise ValueError(text('--scan-timeout 仅用于 remove', '--scan-timeout requires remove'))
+    if opts.pick and opts.select_all:
+        raise ValueError('--pick and --all are mutually exclusive')
+    if opts.select_all and opts.action != 'update':
+        raise ValueError('--all is only available for update')
+    explicit = opts.pick or opts.select_all
+    if explicit and (opts.refresh_index or opts.list):
+        raise ValueError('--pick/--all cannot be combined with --refresh-index or --list')
+    if opts.list_json:
+        if opts.list or opts.dry_run or opts.refresh_index or opts.yes or explicit:
+            raise ValueError('--list-json cannot be combined with other output or execution flags')
+        opts.list = True  # All read-only catalog, cache and application protections apply.
     if opts.refresh_index and (opts.action != "update" or opts.list or opts.dry_run):
         raise ValueError(text("--refresh-index 仅用于 update，不能与 --list 或 --dry-run 组合", "--refresh-index requires update and cannot be combined with --list or --dry-run"))
     if (opts.apps or opts.app_data or opts.keep_data) and opts.action != 'remove':
@@ -1203,16 +1242,25 @@ def main(argv):
             invalidate_selector_cache()
         if opts.list:
             query = " ".join(opts.query)
-            for row in rows(queries, opts):
-                if matches(row.display_name or row.name, query, opts.exact) or (
-                        row.search_alias and matches(row.search_alias, query, opts.exact)):
+            found = (row for row in rows(queries, opts)
+                     if matches(row.display_name or row.name, query, opts.exact) or
+                     (row.search_alias and matches(row.search_alias, query, opts.exact)))
+            if opts.list_json:
+                print(json.dumps([dict(source=row.source, name=row.name, displayName=row.display_name or row.name,
+                                       current=row.current, target=row.target, appPath=row.app_path or None)
+                                  for row in found], ensure_ascii=False, separators=(',', ':')))
+            else:
+                for row in found:
                     print('\t'.join((row.source, row.display_name, row.current, row.name))
                           if row.source == 'app' else row.line())
             return 0
-        selected = select(queries, opts)
+        if explicit:
+            selected = select_explicit(queries, opts)
+            queries.close()
+        else:
+            selected = select(queries, opts)  # Closes its streaming queries on exit.
         if not selected:
             return 0
-        # select owns and closes its streaming queries on every fzf exit.
         # Store checks and post-mutation reads need an independent lifetime.
         queries = Queries(brew, opts.timeout)
         return execute_selection(brew, queries, opts, selected)
