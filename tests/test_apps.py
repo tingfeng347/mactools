@@ -252,6 +252,16 @@ class Engine(AppIdentity):
         # private fixture wrapper after loading the real upstream functions.
         script.write_text('''#!/bin/bash
 source "$MA_APPS_REAL_BRIDGE"
+# A concurrent build with both "mactools" and "fixture" in its arguments
+# can look like the simulated owner. Keep the real matching and refusal logic,
+# but supply a deterministic process list for this disposable home.
+_mole_load_process_table() {
+    _MOLE_PROCESS_TABLE="1 0 launchd"
+    if [[ -f "$HOME/fixture-owner-running" ]]; then
+        _MOLE_PROCESS_TABLE="456 1 net.mactools.fixture"
+    fi
+    return 0
+}
 uninstall_print_app_search_dirs() { printf '%s\\n' "$HOME/Applications"; }
 uninstall_live_bundle_has_other_install() { _MOLE_UNINSTALL_LIVE_SIBLING_FINGERPRINT=""; return 1; }
 get_diagnostic_report_paths_for_app() { :; }
@@ -496,6 +506,17 @@ _uninstall_print_preview_paths "$2" "  "
                                         capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [] if expected else ['  ' + p for p in paths])
+
+    def test_active_owner_preserves_reviewed_application_cache(self):
+        path = self.app()
+        cache = self.file('Library/Caches/net.mactools.fixture/payload')
+        plan = self.plan(path, with_data=False)
+        plan.preview()
+        self.file('fixture-owner-running')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotEqual(plan.apply(30, clean_leftovers=True), 0)
+        self.assertIn('Kept (app may be active)', self.output)
+        self.assertTrue(cache.exists())
 
     def test_keep_data_removes_discovered_cache_but_keeps_preferences(self):
         path = self.app()
