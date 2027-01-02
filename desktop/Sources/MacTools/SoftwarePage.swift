@@ -28,7 +28,8 @@ enum PackageAction: String, CaseIterable, Identifiable {
 
 extension SoftwareUpdate {
     var searchKey: String {
-        name.lowercased().filter { !$0.isWhitespace && !"-_.".contains($0) }
+        let app = appPath.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? ""
+        return (app.isEmpty ? name : name + "|" + app).lowercased().filter { !$0.isWhitespace && !"-_.".contains($0) }
     }
 }
 
@@ -73,6 +74,7 @@ struct SoftwarePage: View {
     @ViewState private var limit = 100
     @ViewState private var onlySelected = false
 
+    @ViewState private var detailVersions: [String: String] = [:]
     @ViewState private var inspected: SoftwareUpdate?
     @ViewState private var showInspector = false
     @ViewState private var checkedAt: Date?
@@ -200,7 +202,7 @@ struct SoftwarePage: View {
                 sourceMenu
                 if action == .update {
                     let blocked = unavailable
-                    let available = visible.filter { !blocked.contains($0.id) }
+                    let available = visible.filter { !blocked.contains($0.id) && $0.protectedApp != true }
                     let all = !available.isEmpty && available.allSatisfy { selection.ids.contains($0.id) }
                     let filtered = !query.isEmpty || !source.isEmpty
                     Button(all ? (filtered ? lang("取消全选结果", "Deselect results") : lang("取消全选", "Deselect all"))
@@ -277,7 +279,8 @@ struct SoftwarePage: View {
                             .accessibilityAddTraits(.isHeader)
                             .padding(.leading, 6).frame(height: 32)
                         ForEach(group) { row in
-                            let state: String? = action != .update ? nil :
+                            let state: String? = row.protectedApp == true ? lang("请先退出 MacTools", "Quit MacTools first") :
+                                action != .update ? nil :
                                 running.contains(row.id) ? lang("更新中", "Updating") :
                                 reserved.contains(row.id) ? lang("排队中", "Queued") :
                                 completed.contains(row.id) ? lang("已完成", "Completed") : nil
@@ -304,7 +307,8 @@ struct SoftwarePage: View {
         let reserved = model.queue.reservedIDs
         let completed = model.queue.completedIDs
         let status: (SoftwareUpdate) -> String? = { row in
-            running.contains(row.id) ? lang("安装中", "Installing") :
+            row.protectedApp == true ? lang("请先退出 MacTools", "Quit MacTools first") :
+                running.contains(row.id) ? lang("安装中", "Installing") :
                 reserved.contains(row.id) ? lang("等待安装", "Waiting") :
                 completed.contains(row.id) ? lang("已安装", "Installed") : nil
         }
@@ -338,7 +342,9 @@ struct SoftwarePage: View {
             if !compact { Rule(vertical: true).padding(.bottom, 12) }
             if showingDetail, let row = inspected {
                 InstallInspector(row: row, added: selection.ids.contains(row.id), status: status(row),
-                                 compact: compact, locked: locked) {
+                                 compact: compact, locked: locked, onVersion: { version in
+                    if !selection.ids.contains(row.id) { detailVersions[row.id] = version }
+                }) {
                     showInspector = false
                 } single: {
                     prepare([row])
@@ -438,6 +444,7 @@ struct SoftwarePage: View {
         if !preserveSelection {
             onlySelected = false
             selection = PackageSelection(rows: [])
+            detailVersions.removeAll()
         }
         visible = []
         if !preserveSelection {
@@ -482,7 +489,12 @@ struct SoftwarePage: View {
     private func prepare(_ items: [SoftwareUpdate]) {
         guard !locked, review == nil, !items.isEmpty else { return }
         if action == .update || action == .install {
-            guard model.queue.submit(items, action: action, language: lang) else { return }
+            let request = items.map { item in
+                var row = item
+                if action == .install, let version = detailVersions[item.id] { row.target = version }
+                return row
+            }
+            guard model.queue.submit(request, action: action, language: lang) else { return }
             selection.remove(Set(items.map(\.id)))
             return
         }
@@ -690,6 +702,7 @@ private struct InstallInspector: View {
     let status: String?
     let compact: Bool
     let locked: Bool
+    let onVersion: (String) -> Void
     let back: () -> Void
     let single: () -> Void
     let add: () -> Void
@@ -744,7 +757,8 @@ private struct InstallInspector: View {
                     }
                     VStack(spacing: 0) {
                         if let info, !info.version.isEmpty {
-                            detail(lang("版本", "Version"), info.version)
+                            detail(lang("版本", "Version"), info.version == "latest" ?
+                                   lang("上游最新版（无固定版本）", "Latest (unversioned)") : info.version)
                             Rule()
                         }
                         detail(lang("类型", "Type"), row.source == "cask" ? lang("应用", "App") : lang("命令行工具", "CLI tool"))
@@ -790,6 +804,7 @@ private struct InstallInspector: View {
                     throw BridgeError(message: lang("软件包标识已变化", "Package identity changed"))
                 }
                 info = result
+                if !result.version.isEmpty { onVersion(result.version) }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }

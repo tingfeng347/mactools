@@ -258,16 +258,131 @@ case "$1" in
     outdated)
         version=$(cat "$HOME/new" 2>/dev/null || echo 2)
         echo '{"formulae":[{"name":"bat","installed_versions":["1"],"current_version":"'"$version"'"},{"name":"curl","installed_versions":["1"],"current_version":"3"}],"casks":[{"name":"bat","installed_versions":["5"],"current_version":"6"}]}' ;;
-    info) echo '{"formulae":[{"name":"bat","installed":[{"version":"1"}]}],"casks":[{"token":"bat","full_token":"test/tap/bat","installed":"5","artifacts":[{"app":["Fixture.app"]}]}]}' ;;
+    info)
+        if [[ "$*" = 'info --json=v2 --formula newtool' ]]; then
+            version=$(cat "$HOME/new" 2>/dev/null || echo 2)
+            echo '{"formulae":[{"name":"newtool","installed":[],"versions":{"stable":"'"$version"'"}}]}'
+        elif [[ -f "$HOME/removed" && "$*" = *--formula* ]]; then
+            echo '{"formulae":[]}'
+        else
+            echo '{"formulae":[{"name":"bat","installed":[{"version":"1"}]}],"casks":[{"token":"bat","full_token":"test/tap/bat","installed":"5","artifacts":[{"app":["Fixture.app"]}]}]}'
+        fi ;;
+    list)
+        case "$*" in
+            "list --versions --formula bat") if [[ -e "$HOME/noop" || -e "$HOME/fail" ]]; then echo "bat 1"; else echo "bat 2"; fi ;;
+            "list --versions --cask test/tap/bat") echo "bat 6" ;;
+            "list --versions --formula newtool") echo "newtool 2" ;;
+            *) exit 3 ;;
+        esac ;;
     formulae) printf 'bat\nnewtool\n' ;;
     casks) echo 'test/tap/bat' ;;
     install|upgrade|uninstall)
         [[ "$HOMEBREW_NO_AUTO_UPDATE" = 1 && "$NONINTERACTIVE" = 1 ]]
         echo "$*" >> "$HOME/actions"
+        if [[ "$1" = uninstall ]]; then touch "$HOME/removed"; fi
         [[ ! -e "$HOME/fail" ]] ;;
     *) exit 3 ;;
 esac
 ''')
+
+    def test_install_is_bound_at_enqueue_and_again_at_confirmation(self):
+        self.package_fixture()
+        item = self.run_bridge('packages-list', 'install')[0]['data'][0]
+        def request(row):
+            return dict(command='packages', items=[row])
+        pinned = self.run_bridge('pin-install', commands=[request(item)])[0]['data'][0]
+        self.assertEqual(pinned['target'], '2')
+        self.run_bridge('packages', 'install', commands=[request(item)], success=False)
+        child = self.start('packages', 'install')
+        child.stdin.write(json.dumps(request(pinned)) + '\n')
+        child.stdin.flush()
+        self.assertTrue(json.loads(child.stdout.readline())['data']['canApply'])
+        (self.home / 'new').write_text('7')
+        out, _ = child.communicate('{"command":"apply"}\n', timeout=5)
+        self.assertIn('2 → 7', json.loads(out)['error'])
+        self.run_bridge('pin-install', commands=[request(pinned)], success=False)
+        self.assertFalse((self.home / 'actions').exists())
+
+    def test_success_exit_without_version_change_is_not_success(self):
+        self.package_fixture()
+        item = self.run_bridge('updates')[0]['data'][0]
+        cache = self.home / 'Library/Caches/mactools/selector-install-cask.json'
+        cache.parent.mkdir(parents=True)
+        payload = json.dumps(dict(time=time.time(), brew=str(self.home / 'brew'), sources=['cask'],
+                                  rows=['cask\tanother\t1\t-'], apps=[]))
+        cache.write_text(payload)
+        (self.home / 'noop').touch()
+        reply = self.run_bridge('packages', 'update', commands=[
+            dict(command='packages', items=[item]), dict(command='apply')])[-1]['data']
+        self.assertFalse(reply['success'])
+        self.assertEqual(reply['outcomes'][0]['state'], 'unchanged')
+        self.assertEqual(cache.read_text(), payload)
+
+    def test_suite_member_change_after_review_cancels_whole_cask(self):
+        self.fake_brew("""
+case "$1" in
+ info)
+    if [[ -f "$HOME/changed" ]]; then
+        echo '{"casks":[{"token":"suite","installed":"1","artifacts":[{"app":["New.app"]}]}]}'
+    else
+        echo '{"casks":[{"token":"suite","installed":"1","artifacts":[{"app":["A.app"]},{"app":["B.app"]}]}]}'
+    fi ;;
+ *) touch "$HOME/unexpected"; exit 1 ;;
+esac""")
+        row = self.run_bridge('packages-list', 'remove')[0]['data'][0]
+        child = self.start('packages', 'remove')
+        child.stdin.write(json.dumps(dict(command='packages', items=[row])) + '\n')
+        child.stdin.flush()
+        review = json.loads(child.stdout.readline())['data']
+        self.assertEqual(review['packages'][0]['appTargets'], ['A.app', 'B.app'])
+        self.assertIn('B.app', review['output'])
+        (self.home / 'changed').touch()
+        out, _ = child.communicate('{"command":"apply"}\n', timeout=5)
+        self.assertIn('error', json.loads(out))
+        self.assertFalse((self.home / 'unexpected').exists())
+
+    def test_only_the_selected_source_is_queried_and_cross_tap_substitution_is_rejected(self):
+        self.fake_brew("""
+echo "$*" >> "$HOME/queries"
+case "$*" in
+ 'info --json=v2 --formula demo')
+    echo '{"formulae":[{"name":"demo","full_name":"another/tap/demo","installed":[],"versions":{"stable":"2"}}]}' ;;
+ *) exit 1 ;;
+esac""")
+        row = dict(name='demo', source='formula', current='-', target='2')
+        self.run_bridge('pin-install', commands=[dict(command='packages', items=[row])], success=False)
+        self.assertEqual((self.home / 'queries').read_text().splitlines(), ['info --json=v2 --formula demo'])
+
+    def test_partial_upgrade_preserves_verified_members(self):
+        self.fake_brew("""
+case "$1" in
+    outdated) echo '{"formulae":[{"name":"a","installed_versions":["1"],"current_version":"2"},{"name":"b","installed_versions":["1"],"current_version":"2"}],"casks":[]}' ;;
+    upgrade) exit 1 ;;
+    list) echo 'a 2'; echo 'b 1' ;;
+    *) exit 9 ;;
+esac""")
+        rows = self.run_bridge('updates')[0]['data']
+        reply = self.run_bridge('packages', 'update', commands=[
+            dict(command='packages', items=rows), dict(command='apply')])[-1]['data']
+        self.assertFalse(reply['success'])
+        self.assertEqual([o['state'] for o in reply['outcomes']], ['verified', 'failed'])
+
+    def test_software_protects_the_running_app_even_if_client_omits_flag(self):
+        bundle = self.home / 'Applications/MacTools.app'
+        bundle.mkdir(parents=True)
+        self.env['MACTOOLS_DESKTOP_APP'] = str(bundle)
+        self.fake_brew("""
+case "$1" in
+    info) echo '{"casks":[{"token":"demo","installed":"1","artifacts":[{"app":["MacTools.app"],"target":"'"$MACTOOLS_DESKTOP_APP"'"}]}]}' ;;
+    outdated) echo '{"casks":[{"name":"demo","installed_versions":["1"],"current_version":"2"}]}' ;;
+    *) touch "$HOME/unexpected"; exit 9 ;;
+esac""")
+        for action in ('remove', 'update'):
+            row = self.run_bridge('packages-list', action)[0]['data'][0]
+            self.assertTrue(row.pop('protectedApp'))
+            self.run_bridge('packages', action, commands=[
+                dict(command='packages', items=[row]), dict(command='apply')], success=False)
+        self.assertFalse((self.home / 'unexpected').exists())
 
     def test_icons_only_use_apps_in_local_application_roots(self):
         self.package_fixture()
@@ -315,6 +430,9 @@ esac
         for action, expected in [('install', 'newtool'), ('remove', 'bat')]:
             rows = self.run_bridge('packages-list', action)[0]['data']
             self.assertEqual(rows[0]['name'], expected)
+            if action == 'install':
+                rows = self.run_bridge('pin-install', commands=[dict(command='packages', items=rows)])[0]['data']
+                self.assertEqual(rows[0]['target'], '2')
             _, result = self.run_bridge('packages', action, commands=[
                 dict(command='packages', items=[rows[0]]), dict(command='apply')])
             self.assertTrue(result['data']['success'])
@@ -325,6 +443,7 @@ esac
         _, result = self.run_bridge('packages', 'update', commands=[
             dict(command='packages',items=[rows[0],rows[2]]), dict(command='apply')])
         self.assertFalse(result['data']['success'])
+        self.assertEqual([r['state'] for r in result['data']['outcomes']], ['failed', 'notRun'])
         self.assertEqual((self.home/'actions').read_text().splitlines()[-1], 'upgrade --formula bat')
 
     def test_package_info_is_read_only_and_keeps_the_requested_source(self):

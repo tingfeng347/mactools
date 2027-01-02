@@ -51,6 +51,16 @@ final class Bridge {
     }
 
     func reviewPackages(_ action: PackageAction, items: [SoftwareUpdate]) async throws -> ReviewedPlan {
+        let session = try await start(["packages", action.rawValue])
+        return try await session.receive(as: ReviewedPlan.self, sending: packageRequest(items))
+    }
+
+    func pinInstall(_ items: [SoftwareUpdate]) async throws -> [SoftwareUpdate] {
+        let session = try await start(["pin-install"])
+        return try await session.receive(as: [SoftwareUpdate].self, sending: packageRequest(items))
+    }
+
+    private func packageRequest(_ items: [SoftwareUpdate]) throws -> Data {
         struct Selection: Encodable {
             let command = "packages"
             let items: [SoftwareUpdate]
@@ -60,8 +70,7 @@ final class Bridge {
         guard !items.isEmpty, data.count <= 1_048_576 else {
             throw BridgeError(message: language == "zh" ? "请缩小选择范围。" : "Choose fewer packages.")
         }
-        let session = try await start(["packages", action.rawValue])
-        return try await session.receive(as: ReviewedPlan.self, sending: data)
+        return data
     }
 
     func send<T: Decodable & Sendable>(_ command: BridgeCommand, as type: T.Type) async throws -> T {

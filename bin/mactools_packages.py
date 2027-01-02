@@ -160,7 +160,7 @@ def app_name_key(value):
     return key
 
 
-def store_duplicate_casks(queries, casks, timeout, *, local_only=False):
+def store_duplicate_casks(queries, casks, timeout, *, local_only=False, metadata=None):
     """Map selected cask names to the App Store app that already provides them.
 
     A store build and a Homebrew cask can carry different bundle identifiers
@@ -185,9 +185,11 @@ def store_duplicate_casks(queries, casks, timeout, *, local_only=False):
     duplicates = {}
     for row in casks:
         try:
-            data = json.loads(queries.capture('info', '--json=v2', '--cask',
-                                              package_name(row.name)))
-            items = inventory_items(data, 'casks')
+            if metadata is not None and row.name in metadata:
+                items = [metadata[row.name]]
+            else:
+                data = json.loads(queries.capture('info', '--json=v2', '--cask', package_name(row.name)))
+                items = inventory_items(data, 'casks')
         except (BrewError, ValueError, TypeError):
             print(text(f'警告：无法核对 {row.name} 的 App Store 副本。',
                        f'Warning: could not check for an App Store copy of {row.name}.'), file=sys.stderr)
@@ -802,7 +804,7 @@ def installed_selection_versions(queries, selected):
     return result
 
 
-def patch_selector_cache(queries, action, selected, removed_casks=()):
+def patch_selector_cache(queries, action, selected, removed_casks=(), *, verified_versions=None):
     """Patch selector snapshots in place after a confirmed mutation.
 
     Rebuilding a selector is dominated by Homebrew inventory and catalog
@@ -828,7 +830,7 @@ def patch_selector_cache(queries, action, selected, removed_casks=()):
         else:
             brew_keys[(row.source, row.name)] = row
     removed_cask_ids = {cask_identity(brew, token) for brew, token in removed_casks}
-    versions = None
+    versions = verified_versions
 
     def actual_versions():
         nonlocal versions

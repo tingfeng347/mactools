@@ -147,6 +147,9 @@ def dispatch(channel, argv):
     elif action == 'packages-list' and len(args) == 1:
         from software import listing
         channel.send(listing(args[0]))
+    elif action == 'pin-install' and not args:
+        from software import pin_install
+        pin_install(channel)
     elif action == 'packages' and len(args) == 1:
         from software import review
         review(channel, args[0])
@@ -166,7 +169,7 @@ def main():
     isolated_commands.set(True)
     with closing(Channel()) as channel:
         try:
-            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor', 'files', 'files-stream'):
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor', 'files', 'files-stream', 'pin-install'):
                 channel.watch_window()
             dispatch(channel, sys.argv[1:])
         except (EOFError, BrokenPipeError):

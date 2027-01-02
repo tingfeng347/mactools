@@ -107,8 +107,28 @@ struct ReviewedPlan: Decodable, Sendable {
         guard !items.isEmpty, let packages, packages.count == items.count else { return false }
         return zip(items, packages).allSatisfy {
             $0.id == $1.id && $0.current == $1.current && $0.target == $1.target
+                && $0.appTargets == $1.appTargets && $1.protectedApp != true
         }
     }
+}
+
+struct PackageOutcome: Decodable, Sendable, Identifiable {
+    enum State: String, Decodable, Sendable {
+        case verified, failed, unchanged, unverified, notRun
+
+        func title(_ lang: Language) -> String {
+            switch self {
+            case .verified: lang("已核验", "Verified")
+            case .failed: lang("失败", "Failed")
+            case .unchanged: lang("未生效", "Not applied")
+            case .unverified: lang("未能核验", "Unverified")
+            case .notRun: lang("未执行", "Not run")
+            }
+        }
+    }
+    let id: String
+    let state: State
+    var actual: String?
 }
 
 struct ActionResult: Decodable, Sendable {
@@ -117,6 +137,7 @@ struct ActionResult: Decodable, Sendable {
     var checks: [DiagnosticCheck]?
     var appManagement: Bool?
     var guidance: String?
+    var outcomes: [PackageOutcome]?
 }
 
 struct DiagnosticCheck: Decodable, Sendable, Identifiable {
@@ -138,8 +159,11 @@ struct PackageInfo: Decodable, Sendable {
 }
 
 struct SoftwareUpdate: Codable, Identifiable, Sendable, Hashable {
-    let name, source, current, target: String
+    let name, source, current: String
+    var target: String
     var appPath: String?
+    var appTargets: [String]?
+    var protectedApp: Bool?
     var id: String { "\(source):\(name)" }
 }
 

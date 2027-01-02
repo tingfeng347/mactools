@@ -196,11 +196,20 @@ struct ReviewSheet: View {
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
                         if row.id != rows.first?.id { Rule() }
-                        PackageLabel(row: row, action: .remove, reviewing: true).frame(minHeight: 56)
+                        VStack(alignment: .leading, spacing: 4) {
+                            PackageLabel(row: row, action: .remove, reviewing: true)
+                            if let paths = row.appTargets, !paths.isEmpty {
+                                Text(paths.count > 1 ? lang("将卸载整个套件", "Entire suite will be removed") :
+                                    lang("应用", "Application")).font(.callout.bold())
+                                ForEach(paths, id: \.self) { path in
+                                    Text(verbatim: path).textSelection(.enabled).font(.callout)
+                                }
+                            }
+                        }.padding(.vertical, 7).frame(minHeight: 56)
                     }
                 }.padding(.horizontal, 14)
             }
-            .frame(height: min(180, CGFloat(rows.count) * 58))
+            .frame(height: rows.contains(where: { !($0.appTargets ?? []).isEmpty }) ? 180 : min(180, CGFloat(rows.count) * 60))
             .background(colors.grouped, in: RoundedRectangle(cornerRadius: 10))
         case .uninstall: EmptyView() // Application removal is reviewed inline.
         }

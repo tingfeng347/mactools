@@ -182,3 +182,26 @@ private func app(name: String = "Example", version: String = "1.0", bundle: Stri
     #expect(!ReviewSession(.remove([wrong]), plan: plan, owner: source).canConfirm)
     #expect(ReviewSession(.remove([item]), plan: plan, owner: source).canConfirm)
 }
+
+@Test func packageSearchUsesBothDisplayedAppAndCanonicalToken() {
+    let row = SoftwareUpdate(name: "vendor/tap/short-token", source: "cask", current: "1", target: "2",
+                             appPath: "/Applications/我的 Editor.app")
+    #expect(row.searchKey.contains("我的editor"))
+    #expect(row.searchKey.contains("vendor/tap/shorttoken"))
+    var suite = row
+    suite.appTargets = ["Editor.app", "Viewer.app"]
+    #expect(!ReviewedPlan(output: "a", size: nil, canApply: true, packages: [suite]).matches([row]))
+}
+
+@Test func cleanupFailureCanBeExcludedWithoutDroppingZeroOrUnknownSizes() {
+    let failed = CleanCategory(id: "a", name: "A", group: "dev", detail: "", size: nil, scanState: "failed")
+    let zero = CleanCategory(id: "b", name: "B", group: "dev", detail: "", size: 0, scanState: "measured")
+    let unknown = CleanCategory(id: "c", name: "C", group: "dev", detail: "", size: nil, scanState: "previewOnly")
+    var selection = CleanSelection([failed, zero, unknown])
+    for entry in selection.categories { selection.set(entry, true) }
+    #expect(selection.failed == ["a"])
+    selection.deselectFailed()
+    #expect(selection.ids == ["b", "c"])
+    #expect(zero.measurement(.zh) == "0 B")
+    #expect(unknown.measurement(.zh) == "仅支持预览")
+}

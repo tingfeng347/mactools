@@ -18,7 +18,28 @@ struct UpdateControl: View {
                         .accessibilityIdentifier("update.cancel." + batch.id.uuidString)
                 }
             }
-            Text(verbatim: batch.updateNames).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            if let outcomes = batch.result?.outcomes, !outcomes.isEmpty {
+                ForEach(outcomes) { item in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: item.id + (item.actual.map { " · " + $0 } ?? ""))
+                            .textSelection(.enabled)
+                        Spacer()
+                        Text(item.state.title(lang)).foregroundStyle(item.state == .verified ? colors.secondary : colors.orange)
+                    }.font(.callout)
+                }
+            } else {
+                Text(verbatim: batch.updateNames).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if !batch.retryItems.isEmpty {
+                Button(lang("复核并重试失败项", "Recheck and retry failed items")) {
+                    if model.queue.submit(batch.retryItems, action: batch.action, language: lang) {
+                        model.queue.showDetails = false
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(model.applying || !Set(batch.retryItems.map(\.id)).isDisjoint(
+                    with: model.queue.reservedIDs.union(model.queue.completedIDs)))
+            }
             if let result = batch.result, !result.success {
                 if result.appManagement == true,
                    let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles") {
@@ -46,6 +67,10 @@ struct UpdateControl: View {
             model.queue.showDetails.toggle()
         } label: {
             HStack(spacing: 7) {
+                if model.queue.unreadFailures > 0 {
+                    Label(String(model.queue.unreadFailures), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption.bold()).foregroundStyle(colors.orange)
+                }
                 if job.executing {
                     ProgressView().controlSize(.small)
                     Text(job.updateTitle(lang)).font(.callout)
@@ -61,7 +86,8 @@ struct UpdateControl: View {
         }
         .buttonStyle(.plain)
         .help(lang("查看安装与更新进度", "View installs and updates"))
-        .accessibilityLabel(job.updateTitle(lang))
+        .accessibilityLabel(job.updateTitle(lang) + (model.queue.unreadFailures > 0 ?
+            lang("，有 \(model.queue.unreadFailures) 批失败", ", \(model.queue.unreadFailures) failed batches") : ""))
         .accessibilityIdentifier("update.activity")
         .popover(isPresented: Binding(get: { model.queue.showDetails }, set: { model.queue.showDetails = $0 }), arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {

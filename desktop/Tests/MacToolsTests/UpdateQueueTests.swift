@@ -93,3 +93,54 @@ private func item(_ name: String, _ source: String = "formula") -> SoftwareUpdat
     #expect(queue.recent.first?.updateTitle(.zh).contains("更新") == true)
     #expect(queue.revision == 1 && queue.reservedIDs.isEmpty)
 }
+
+@Test @MainActor func partialFailureSurvivesSuccessAndRetriesOnlyFailedItems() async throws {
+    let a = item("one"), b = item("two"), c = item("three")
+    let queue = UpdateQueue { batch, _ in
+        if batch.items.count == 1 { return ActionResult(output: "ok", success: true) }
+        return ActionResult(output: "mixed", success: false, outcomes: [
+            PackageOutcome(id: a.id, state: .verified, actual: "2"),
+            PackageOutcome(id: b.id, state: .failed),
+            PackageOutcome(id: c.id, state: .notRun)
+        ])
+    }
+    #expect(queue.submit([a, b, c], language: .zh))
+    #expect(queue.submit([item("later")], language: .zh))
+    for _ in 0..<500 where queue.current != nil { await Task.yield() }
+    #expect(queue.recent.first?.result?.success == true)
+    #expect(queue.unreadFailures == 1)
+    let failed = try #require(queue.recent.last)
+    #expect(failed.retryItems == [b])
+    queue.showDetails = true
+    #expect(queue.unreadFailures == 0)
+    var protected = a
+    protected.protectedApp = true
+    #expect(!queue.submit([b, protected], language: .zh))
+}
+
+@Test @MainActor func queuedInstallPinsImmediatelyAndRejectsChangedDetailVersion() async {
+    var bound = false
+    var calls: [String] = []
+    let queue = UpdateQueue(pin: { rows, _ in
+        var value = rows[0]
+        value.target = "2"
+        bound = true
+        return [value]
+    }) { batch, _ in
+        if batch.action == .update {
+            for _ in 0..<200 where !bound { await Task.yield() }
+            #expect(bound)
+        }
+        calls.append(batch.updateNames)
+        return ActionResult(output: "ok", success: true)
+    }
+    let stale = SoftwareUpdate(name: "example", source: "formula", current: "-", target: "1")
+    let direct = SoftwareUpdate(name: "direct", source: "formula", current: "-", target: "-")
+    #expect(queue.submit([item("first")], language: .zh))
+    #expect(queue.submit([stale], action: .install, language: .zh))
+    #expect(queue.submit([direct], action: .install, language: .zh))
+    for _ in 0..<500 where queue.current != nil { await Task.yield() }
+    #expect(calls == ["first", "direct"])
+    #expect(queue.unreadFailures == 1)
+    #expect(queue.recent.first?.items.first?.target == "2")
+}
