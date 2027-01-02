@@ -418,6 +418,24 @@ shutil.copyfile = copyfile
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Mole', result.stdout)
 
+    def test_cache_purge_preserves_settings_and_unknown_files(self):
+        root = self.root / 'cache'
+        cache = root / 'mactools'
+        cache.mkdir(parents=True)
+        alias = self.root / 'alias'
+        alias.symlink_to(root)
+        self.env.update(XDG_CONFIG_HOME=str(alias), XDG_STATE_HOME=str(root))
+        for name in ('language', 'mirror-backup.json', 'mirrors.sh', 'selector-install.json', 'keep'):
+            (cache / name).touch()
+        for options in (['--dry-run'], []):
+            result = self.script('uninstall.sh', '--bin-dir', str(self.root / 'missing'), '--purge-cache', *options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('SKIP', result.stdout)
+            self.assertEqual(len(list(cache.iterdir())), 5)
+        self.env.update(XDG_CONFIG_HOME=str(self.root / 'config'), XDG_STATE_HOME=str(self.root / 'state'))
+        self.script('uninstall.sh', '--bin-dir', str(self.root / 'missing'), '--purge-cache')
+        self.assertEqual(sorted(p.name for p in cache.iterdir()), ['keep', 'language', 'mirror-backup.json', 'mirrors.sh'])
+
     def test_uninstall_cache_only_removes_mactools_child(self):
         cache = self.root / 'cache/mactools'
         cache.mkdir(parents=True)

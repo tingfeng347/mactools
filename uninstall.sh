@@ -69,9 +69,44 @@ if not dry_run:
     manifest.unlink()
 PY
     if [[ "$purge_cache" == true ]]; then
-        local cache="${XDG_CACHE_HOME:-$HOME/Library/Caches}/mactools"
-        # This is always a dedicated child; never remove the XDG base itself.
-        if [[ "$dry_run" == true ]]; then printf 'Remove cache: %s\n' "$cache"; else rm -rf -- "$cache"; fi
+        python3 - "$dry_run" <<'CACHE'
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+dry = sys.argv[1] == 'true'
+home = Path.home()
+def folder(key, default):
+    return Path(os.environ.get(key) or home / default) / 'mactools'
+
+cache = folder('XDG_CACHE_HOME', 'Library/Caches')
+protected = [folder('XDG_CONFIG_HOME', '.config'), folder('XDG_STATE_HOME', 'Library/Application Support')]
+def overlaps(a, b):
+    return a == b or a in b.parents or b in a.parents
+
+if (not cache.is_absolute() or cache.is_symlink() or
+        any(overlaps(cache.resolve(), item.resolve()) for item in protected)):
+    print(f'SKIP unsafe or shared cache directory: {cache}')
+elif cache.is_dir():
+    # Only remove known cache files, never recurse into user-managed entries.
+    fd = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in sorted(os.listdir(fd)):
+            if name not in ('catalog', 'app-casks.json', 'packages-cask.json', 'packages-formula.json') and not re.fullmatch(
+                    r'selector-(install|update|remove)(-(apps|formula|cask|formula-cask))?[.]json', name):
+                continue
+            if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                continue
+            print(f'Remove cache: {cache / name}')
+            if not dry:
+                os.unlink(name, dir_fd=fd)
+        if not dry and not os.listdir(fd) and os.path.samestat(os.fstat(fd), cache.lstat()):
+            cache.rmdir()
+    finally:
+        os.close(fd)
+CACHE
     fi
     echo 'Applications, dependencies, AI settings, language, mirror settings and backups are preserved.'
 }
