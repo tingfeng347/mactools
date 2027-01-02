@@ -109,6 +109,31 @@ class Session(unittest.TestCase):
         self.assertNotIn('com.apple.Mock', output)
         self.assertNotIn('redirected', output)
 
+    def test_estimates_report_missing_preview_only_failure_and_zero_separately(self):
+        self.fake_brew('exit 9')
+        tool = self.home / 'npm'
+        tool.write_text('#!/bin/sh\necho broken >&2\nexit 9\n')
+        tool.chmod(0o700)
+        items = self.run_bridge('estimate', 'brew-cache', 'npm-cache', 'xcode-derived', 'ccache')[0]['data']
+        self.assertEqual([r['scanState'] for r in items], ['previewOnly', 'failed', 'absent', 'notInstalled'])
+        self.assertIn('broken', items[1]['scanError'])
+        self.cache.mkdir(parents=True)
+        measured = self.run_bridge('estimate', 'xcode-derived')[0]['data'][0]
+        self.assertEqual((measured['scanState'], measured['size']), ('measured', 0))
+        plan = self.run_bridge('clean', 'ccache', 'xcode-derived')[0]['data']
+        self.assertEqual(plan['reviews'], {'ccache': 'skipped', 'xcode-derived': 'included'})
+
+    def test_cache_estimate_reuses_the_measurement_from_this_preview(self):
+        import mactools_cleanup
+        self.setup_cache()
+        with patch.dict(os.environ, self.env), patch('builtins.print'), \
+             patch.object(mactools_cleanup, 'cache_size', wraps=mactools_cleanup.cache_size) as measure, \
+             patch.object(plans, 'cache_size', side_effect=AssertionError('second traversal')):
+            channel = Mock()
+            plans.cleanup(channel, ['xcode-derived'], estimate=True)
+            self.assertEqual(measure.call_count, 1)
+            self.assertEqual(channel.send.call_args.args[0][0]['size'], 7)
+
     def test_estimate_and_cancel_preserve_cache(self):
         target = self.setup_cache()
         data = self.run_bridge('estimate', 'xcode-derived')[0]['data']

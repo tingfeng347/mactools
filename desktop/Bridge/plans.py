@@ -163,7 +163,7 @@ def _paths(plan):
     return paths
 
 
-def _size(paths, deadline):
+def _size(paths, deadline, measured=None):
     if paths is None:
         return None
     total, roots = 0, set()
@@ -181,7 +181,14 @@ def _size(paths, deadline):
         if stat.S_ISREG(info.st_mode):
             total += info.st_size
         elif stat.S_ISDIR(info.st_mode):
-            size, complete = cache_size(path, seconds=min(remaining, 0.5))
+            prior = (measured or {}).get(path)
+            if prior is not None:
+                reviewed, measurement = prior
+                if not os.path.samestat(reviewed, info):
+                    return None
+                size, complete = measurement
+            else:
+                size, complete = cache_size(path, seconds=min(remaining, 0.5))
             if not complete:
                 return None
             total += size
@@ -198,6 +205,42 @@ def _brew_preview(channel, args, matches):
     return channel.output(review=True)
 
 
+def _measurements(plans):
+    return {plan.contents: (plan.reviewed_directory, plan.measurement)
+            for plan in plans if getattr(plan, 'measurement', None) is not None}
+
+
+def _estimate(channel, item, args, extended):
+    """Each category is independent. A failed estimate never authorizes apply."""
+    name = item['id']
+    try:
+        with ExitStack() as stack:
+            if name in cache_info():
+                plan = development_plan(name, args.timeout)
+                if not plan:
+                    return dict(item, scanState='absent' if name == 'xcode-derived' else 'notInstalled')
+            elif name in mole_info():
+                plan = stack.enter_context(closing(MolePlan(name, args.timeout, basic_scan=not extended)))
+            else:
+                try:
+                    brew_path()
+                except ValueError:
+                    return dict(item, scanState='notInstalled')
+                return dict(item, scanState='previewOnly')
+            plan.preview()
+            paths = _paths(plan)
+            if name in cache_info() and not paths:
+                return dict(item, scanState='absent')
+            if paths is None or cleanup_info(name)[0] == 'review':
+                return dict(item, scanState='previewOnly')
+            size = _size(paths, time.monotonic() + 3, _measurements([plan]))
+            return dict(item, size=size, scanState='measured' if size is not None else 'unavailable')
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        return dict(item, scanState='failed', scanError=str(error)[:500])
+    finally:
+        channel.output()
+
+
 def cleanup(channel, ids, *, estimate=False, extended=False):
     catalog = {item['id']: item for item in categories()}
     if not ids or len(set(ids)) != len(ids) or not set(ids).issubset(catalog):
@@ -205,6 +248,9 @@ def cleanup(channel, ids, *, estimate=False, extended=False):
     if not extended and any(catalog[name]['extended'] for name in ids):
         raise ValueError(text('请先开启扩展扫描。', 'Enable extended scanning first.'))
     args = _options()
+    if estimate:
+        channel.send([_estimate(channel, catalog[name], args, extended) for name in ids])
+        return
     with ExitStack() as stack:
         plans, brew = [], []
         for name in ids:
@@ -218,30 +264,39 @@ def cleanup(channel, ids, *, estimate=False, extended=False):
                 brew.append(name)
         # Keep application-owned cache discovery messages with the preview.
         messages = channel.output(review=True)
-        matches = cleanup_actions(brew_path(), args, brew) if brew and not estimate else []
+        matches = cleanup_actions(brew_path(), args, brew) if brew else []
         brew_output = _brew_preview(channel, args, matches)
         if plans and execute_cleanup(args, [], plans):
             raise ValueError(text('清理预览失败。', 'Cleanup preview failed.'))
         preview = channel.output(review=True) if plans else ''
         groups = {plan.name: _paths(plan) for plan in plans}
         deadline = time.monotonic() + 3
-        if estimate:
-            for name, paths in groups.items():
-                catalog[name]['size'] = _size(paths, deadline)
-            channel.send([catalog[name] for name in ids])
-            return
+        reviews = {}
+        commands = {name for name, _ in matches}
+        for name in ids:
+            if name in commands:
+                reviews[name] = 'command'
+            elif cleanup_info(name)[0] == 'review':
+                reviews[name] = 'reviewOnly'
+            elif name in ('formula-cache', 'cask-cache') and 'brew-cache' in ids:
+                reviews[name] = 'covered'
+            elif name not in groups or groups[name] == []:
+                reviews[name] = 'skipped'
+            else:
+                reviews[name] = 'included'
         paths = None if matches or None in groups.values() else [
             path for group in groups.values() for path in group]
         admin = bool(MolePlan.interactive_actions.intersection(ids))
-        can_apply = not admin and bool(matches or any(v is None or v for v in groups.values()))
+        actionable = [plan for plan in plans if reviews[plan.name] == 'included']
+        can_apply = not admin and bool(matches or actionable)
         note = ''
         if admin:
             note = text('选中的系统项目需要管理员帮助。', 'These system items require an administrator.')
         elif not can_apply:
             note = text('没有可执行的清理项目。', 'No actionable cleanup targets.')
         output = '\n\n'.join(v for v in (messages, brew_output, preview, note) if v)
-        channel.send(dict(output=output, size=_size(paths, deadline), canApply=can_apply,
-                          requiresTerminal=admin))
+        channel.send(dict(output=output, size=_size(paths, deadline, _measurements(plans)), canApply=can_apply,
+                          requiresTerminal=admin, reviews=reviews))
         if not can_apply:
             return
         channel.read('apply')
@@ -249,7 +304,7 @@ def cleanup(channel, ids, *, estimate=False, extended=False):
             raise ValueError(text('Homebrew 清理目标已改变，请重新预览。',
                                   'Homebrew cleanup targets changed. Preview again.'))
         try:
-            status = apply_cleanup(args, matches, plans)
+            status = apply_cleanup(args, matches, actionable)
         finally:
             if matches:
                 invalidate_selector_cache()

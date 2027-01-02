@@ -68,6 +68,19 @@ struct CleanCategory: Decodable, Identifiable, Sendable, Hashable {
     let id, name, group, detail: String
     let size: Int64?
     var extended: Bool?
+    var scanState, scanError: String?
+
+    func measurement(_ lang: Language) -> String {
+        if let size { return Metric.size(size) }
+        switch scanState {
+        case "failed": return lang("扫描失败", "Scan failed")
+        case "notInstalled": return lang("工具未安装", "Not installed")
+        case "previewOnly": return lang("仅支持预览", "Preview only")
+        case "absent": return lang("未找到缓存", "No cache")
+        case nil: return lang("未扫描", "Not scanned")
+        default: return lang("无法估算", "Unavailable")
+        }
+    }
 }
 
 struct ReviewedPlan: Decodable, Sendable {
@@ -77,6 +90,18 @@ struct ReviewedPlan: Decodable, Sendable {
     var requiresTerminal: Bool?
     var packages: [SoftwareUpdate]?
     var note: String?
+    var reviews: [String: String]?
+
+    func disposition(_ id: String, _ lang: Language) -> String {
+        switch reviews?[id] {
+        case "skipped": lang("跳过", "Skipped")
+        case "covered": lang("已包含在深度清理中", "Included in deep cleanup")
+        case "reviewOnly": lang("仅检查", "Check only")
+        case "command": lang("由 Homebrew 处理", "Handled by Homebrew")
+        case "included": lang("将处理", "Included")
+        default: ""
+        }
+    }
 
     func matches(_ items: [SoftwareUpdate]) -> Bool {
         guard !items.isEmpty, let packages, packages.count == items.count else { return false }

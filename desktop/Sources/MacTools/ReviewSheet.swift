@@ -90,7 +90,8 @@ struct ReviewSheet: View {
         }
         switch session.kind {
         case .clean(let rows):
-            return lang("清理所选的 \(rows.count) 项？", "Clean \(rows.count) selected item\(rows.count == 1 ? "" : "s")?")
+            let count = rows.filter { ["included", "command"].contains(session.plan.reviews?[$0.id] ?? "included") }.count
+            return lang("确认处理 \(count) 项？", "Process \(count) item\(count == 1 ? "" : "s")?")
         case .remove(let rows):
             return lang("卸载所选的 \(rows.count) 项软件？", "Uninstall \(rows.count) selected package\(rows.count == 1 ? "" : "s")?")
         case .uninstall: return lang("卸载应用", "Uninstall app")
@@ -131,7 +132,7 @@ struct ReviewSheet: View {
                 }
             } else {
                 Text(hint).foregroundStyle(colors.secondary).fixedSize(horizontal: false, vertical: true)
-                if session.canConfirm { selection }
+                if session.canConfirm || (cleaning && session.result == nil) { selection }
                 let value = session.result?.output ?? session.plan.output
                 if session.result?.success != true, !value.isEmpty {
                     DisclosureGroup(lang("查看详情", "Show details"), isExpanded: $expanded) {
@@ -176,7 +177,11 @@ struct ReviewSheet: View {
                         HStack(spacing: 12) {
                             Image(systemName: row.section.symbol).foregroundStyle(row.section.color(colors)).frame(width: 21)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(row.name).fontWeight(.medium).lineLimit(1)
+                                HStack {
+                                    Text(row.name).fontWeight(.medium).lineLimit(1)
+                                    Spacer()
+                                    Text(session.plan.disposition(row.id, lang)).font(.callout).foregroundStyle(colors.secondary)
+                                }
                                 Text(row.detail).font(.callout).foregroundStyle(colors.secondary).lineLimit(2)
                             }
                             Spacer()

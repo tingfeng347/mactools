@@ -101,6 +101,7 @@ class CachePlan:
     env: dict
     cwd: str
     reviewed_directory: os.stat_result = field(default=None, init=False, repr=False)
+    measurement: tuple = field(default=None, init=False, repr=False)
 
     @property
     def contents(self):
@@ -118,10 +119,12 @@ class CachePlan:
         return info
 
     def preview(self):
+        self.measurement = None
         self.reviewed_directory = self.directory_stat()
         print(text('缓存目录：', 'Cache directory: ') + str(self.contents))
         if self.reviewed_directory is not None:
-            size, complete = cache_size(self.contents)
+            self.measurement = cache_size(self.contents)
+            size, complete = self.measurement
             prefix = '' if complete else text('至少 ', 'at least ')
             print(text('当前缓存大小：', 'Current cache size: ') + prefix + format_size(size))
         else:

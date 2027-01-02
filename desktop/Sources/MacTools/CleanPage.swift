@@ -51,6 +51,9 @@ struct CleanSelection {
 
     mutating func clear() { ids.removeAll() }
 
+    var failed: Set<String> { Set(chosen.filter { $0.scanState == "failed" }.map(\.id)) }
+    mutating func deselectFailed() { ids.subtract(failed) }
+
     mutating func update(_ estimates: [CleanCategory]) {
         for item in estimates {
             if let i = categories.firstIndex(where: { $0.id == item.id }) {
@@ -156,6 +159,12 @@ struct CleanPage: View {
                     .font(.system(size: 19, weight: .bold))
                 Text(String(matches.count)).foregroundStyle(colors.secondary)
                 Spacer()
+                if !selection.failed.isEmpty, pending == nil {
+                    Button(lang("取消勾选失败项", "Deselect failed")) {
+                        selection.deselectFailed()
+                        if selection.ids.isEmpty { onlySelected = false }
+                    }
+                }
                 if pending != nil {
                     Button(lang("取消", "Cancel")) { cancelPending() }
                         .accessibilityIdentifier("clean.cancel")
@@ -238,7 +247,8 @@ struct CleanPage: View {
                     let entries = try await source.request(["estimate"] + ids, as: [CleanCategory].self)
                     guard pending === source else { return }
                     selection.update(entries)
-                    model.scannedSize = Metric.sum(selection.chosen.map(\.size))
+                    let sizes = selection.chosen.compactMap(\.size)
+                    model.scannedSize = sizes.isEmpty ? nil : Metric.sum(sizes)
                     source.cancel()
                 } else {
                     let plan = try await source.request(["clean"] + ids, as: ReviewedPlan.self)
@@ -278,13 +288,15 @@ private struct CleanSummary: View {
                         .foregroundStyle(colors.secondary)
                     Text(Metric.size(total))
                         .font(.system(size: 36, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                    Text(lang("已测大小可能重叠", "Sizes may overlap"))
+                        .font(.caption).foregroundStyle(colors.secondary)
                         .help(lang("扫描值可能重叠，实际释放量以执行结果为准。",
                                    "Scanned sizes may overlap. Actual space reclaimed may vary."))
                 } else {
                     Text(items.isEmpty ? lang("选择清理项目", "Choose categories")
                          : lang("\(items.count) 项待扫描", "\(items.count) selected to scan"))
                         .font(.system(size: 18, weight: .semibold))
-                    Text(lang("扫描后可查看预计清理大小", "Scan for sizes and review the plan"))
+                    Text(lang("扫描后可查看当前大小", "Scan for sizes and review the plan"))
                         .font(.system(size: 13)).foregroundStyle(colors.secondary)
                 }
             }
@@ -350,6 +362,7 @@ private struct CleanSummary: View {
 }
 
 private struct CleanRow: View {
+    @Environment(\.language) private var lang
     @Environment(\.palette) private var colors
     let item: CleanCategory
     @Binding var selected: Bool
@@ -374,13 +387,18 @@ private struct CleanRow: View {
                         if expanded {
                             Text(item.detail).font(.system(size: 13)).foregroundStyle(colors.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let message = item.scanError {
+                                Text(verbatim: message).font(.callout).foregroundStyle(colors.orange)
+                                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            }
                             Text(verbatim: item.id).font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(colors.secondary)
                         }
                     }
                     Spacer()
-                    if scanned || item.size != nil {
-                        Text(Metric.size(item.size)).font(.system(size: 14)).fixedSize()
+                    if scanned || item.size != nil || selected {
+                        Text(item.measurement(lang)).font(.system(size: 14)).fixedSize()
+                            .foregroundStyle(item.scanState == "failed" ? colors.orange : colors.secondary)
                     }
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(colors.secondary)
