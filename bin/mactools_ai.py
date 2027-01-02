@@ -869,7 +869,7 @@ def removal_targets(selections, all_sources=False, path=None):
             targets.append(selection)
             continue
         found = detect_all(selection)
-        if path:
+        if path is not None:
             requested = str(Path(path).expanduser().absolute())
             found = [item for item in found if requested in (item.aliases or (item.path,))]
             if not found:
@@ -977,7 +977,9 @@ def main(argv=None):
         parser.error("--timeout must be positive")
     if args.all and args.tools:
         parser.error("use tool names or --all, not both")
-    if getattr(args, "path", None) and (args.all or len(args.tools) != 1):
+    if getattr(args, "path", None) is not None and not args.path.strip():
+        parser.error(text("--path 不能为空", "--path must not be empty"))
+    if getattr(args, "path", None) is not None and (args.all or len(args.tools) != 1):
         parser.error("--path requires exactly one tool name")
     names = args.tools or list(TOOLS)
     if args.action == "update" and args.check:

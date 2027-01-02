@@ -213,6 +213,15 @@ elif args[0] == 'install':
             ai.main(['remove', 'codex', '--path', str(self.home / 'wrong/codex'), '--yes'])
         self.assertFalse(self.record.exists())
 
+    def test_empty_path_never_falls_back_to_any_installation(self):
+        for args in (['codex'], ['--all']):
+            for path in ('', '   '):
+                with patch.object(sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit) as raised:
+                    ai.main(['remove', *args, '--path', path, '--dry-run'])
+                self.assertEqual(raised.exception.code, 2)
+        self.assertTrue(self.native.exists())
+        self.assertFalse(self.record.exists())
+
     def test_path_requires_one_tool_name(self):
         with redirect_stdout(io.StringIO()), patch.object(sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit) as raised:
             ai.main(['remove', '--all', '--path', str(self.launcher)])
