@@ -24,6 +24,16 @@ PAYLOAD = b'mactools bounded reference bottle\x00' * 2048
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == '/headers':
+            try:
+                self.wfile.write(b'HTTP/1.0 200 OK\r\n')
+                for _ in range(12):
+                    time.sleep(0.06)
+                    self.wfile.write(b'X-Test: value\r\n')
+                self.wfile.write(b'\r\n')
+            except OSError:
+                pass
+            return
         if self.path == '/bad/hello.bottle.tar.gz':
             payload = b'tampered'
         elif self.path == '/404/hello.bottle.tar.gz':
@@ -90,7 +100,7 @@ class MirrorTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_download_deadline_covers_slow_chunks_stalls_and_last_byte_check(self):
-        for route, limit in (('/drip', 12), ('/stall', 12), ('/exact-then-stall', 11)):
+        for route, limit in (('/headers', 12), ('/drip', 12), ('/stall', 12), ('/exact-then-stall', 11)):
             with self.subTest(route=route):
                 started = time.monotonic()
                 with self.assertRaisesRegex(TimeoutError, 'timed out'):

@@ -311,24 +311,23 @@ class Row:
 
 @contextmanager
 def _register_preview_child():
-    """Defer preview cancellation until Popen has returned a trackable child.
-
-    Blocking signals at the OS level would leak the mask into Homebrew.
-    Leave unrelated handlers and background query workers alone.
-    """
-    pending = False
+    """Replay pending signals only once a child can be stopped and reaped."""
+    pending = {}
     saved = {}
 
     def defer(signum, frame):
-        nonlocal pending
-        pending = True
+        pending[signum] = frame
+
+    def replay():
+        for sig, frame in pending.items():
+            saved[sig](sig, frame)
 
     try:
         if threading.current_thread() is threading.main_thread():
-            for sig in (signal.SIGTERM, signal.SIGHUP):
-                if signal.getsignal(sig) is signal.default_int_handler:
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+                if callable(signal.getsignal(sig)):
                     saved[sig] = signal.signal(sig, defer)
-        yield lambda: pending
+        yield replay
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)
@@ -356,8 +355,7 @@ class Queries:
             self.processes.add(process)
         try:
             try:
-                if interrupted():
-                    raise KeyboardInterrupt
+                interrupted()
                 output, errors = process.communicate(timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 self._cancel(process)

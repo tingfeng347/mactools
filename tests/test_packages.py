@@ -1000,6 +1000,31 @@ for row in rows:
                 pass
             process.communicate(timeout=2)
 
+    def test_custom_bridge_cancellation_during_spawn_reaps_query(self):
+        import signal
+        children = []
+        original = subprocess.Popen
+        def cancel(signum, frame):
+            raise SystemExit(128 + signum)
+
+        for sig in (signal.SIGTERM, signal.SIGALRM):
+            def launch(*args, **kwargs):
+                child = original(['/bin/sleep', '5'], **kwargs)
+                children.append(child)
+                signal.raise_signal(sig)
+                return child
+            saved = signal.signal(sig, cancel)
+            try:
+                with patch.object(packages.subprocess, 'Popen', side_effect=launch):
+                    with self.assertRaises(SystemExit):
+                        packages.Queries(str(self.brew), 1).capture('info')
+                self.assertIsNotNone(children[-1].poll())
+            finally:
+                signal.signal(sig, saved)
+                if children and children[-1].poll() is None:
+                    children[-1].kill()
+                    children[-1].communicate()
+
     def test_preview_cancel_during_spawn_waits_for_query_registration(self):
         # A fast child can publish its PID before Popen has returned to the
         # caller. Inject the actual preview signal at that exact boundary.

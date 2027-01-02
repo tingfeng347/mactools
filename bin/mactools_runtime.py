@@ -8,6 +8,8 @@ import socket
 import subprocess
 import tempfile
 import time
+import threading
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import urllib.parse
 import urllib.request
 from contextvars import ContextVar
@@ -20,6 +22,50 @@ def text(zh, en):
 
 
 def fetch(url, timeout=10, limit=4 * 1024 * 1024, headers=None, partial=False):
+    """Bound DNS, redirects and slow HTTP headers as well as body reads."""
+    deadline = time.monotonic() + timeout
+    result = Future()
+    connection = None
+
+    class DeadlineHandler(urllib.request.HTTPSHandler, urllib.request.HTTPHandler):
+        def do_open(self, factory, request, **kwargs):
+            def connect(host, **options):
+                nonlocal connection
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    raise TimeoutError('download timed out')
+                options['timeout'] = budget
+                connection = factory(host, **options)
+                return connection
+            return super().do_open(connect, request, **kwargs)
+
+    def worker():
+        try:
+            opener = urllib.request.build_opener(DeadlineHandler())
+            data = _download(opener, url, deadline, limit, headers, partial)
+        except Exception as error:
+            result.set_exception(error)
+        else:
+            result.set_result(data)
+
+    # DNS resolution itself cannot be interrupted portably. A daemon thread
+    # cannot hold up shutdown, and each redirect uses only the remaining time.
+    threading.Thread(target=worker, daemon=True).start()
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeout:
+        raise TimeoutError('download timed out') from None
+    finally:
+        if not result.done():
+            sock = getattr(connection, 'sock', None)
+            if sock:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
+def _download(opener, url, deadline, limit, headers, partial):
     parsed = urllib.parse.urlsplit(url)
     if (
         parsed.scheme not in {"https", "http"}
@@ -31,7 +77,6 @@ def fetch(url, timeout=10, limit=4 * 1024 * 1024, headers=None, partial=False):
     request = urllib.request.Request(
         url, headers={"User-Agent": "mactools/1", **(headers or {})}
     )
-    deadline = time.monotonic() + timeout
 
     def remaining():
         seconds = deadline - time.monotonic()
@@ -39,7 +84,7 @@ def fetch(url, timeout=10, limit=4 * 1024 * 1024, headers=None, partial=False):
             raise TimeoutError('download timed out')
         return seconds
 
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with opener.open(request, timeout=remaining()) as response:
         if (
             parsed.scheme == "https"
             and urllib.parse.urlsplit(response.url).scheme != "https"
