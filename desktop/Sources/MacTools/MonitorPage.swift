@@ -1,6 +1,7 @@
 import SwiftUI
 
 extension RunningProcess {
+    var sortableCPU: Double { cpu ?? -1 }
     var canInspect: Bool { pid > 0 && started.count == 2 && started[0] > 0 && (0..<1_000_000).contains(started[1]) }
     var canStop: Bool {
         let own = Int(ProcessInfo.processInfo.processIdentifier)
@@ -22,7 +23,7 @@ struct MonitorPage: View {
     @ViewState private var selection: String?
     @ViewState private var inspecting: RunningProcess?
     @ViewState private var stopping: RunningProcess?
-    @ViewState private var order = [KeyPathComparator(\RunningProcess.cpu, order: .reverse)]
+    @ViewState private var order = [KeyPathComparator(\RunningProcess.sortableCPU, order: .reverse)]
 
     private var monitor: MonitorModel { model.monitor }
 
@@ -54,7 +55,9 @@ struct MonitorPage: View {
                             symbol: "exclamationmark.triangle", detail: error, retry: model.reload)
             } else if let snapshot = monitor.current {
                 processTable(snapshot.processes)
-                MonitorGraph(metric: metric, snapshot: snapshot, history: monitor.history)
+                let history = (metric == .network || metric == .disk)
+                    ? monitor.deviceHistory(network: metric == .network) : monitor.history
+                MonitorGraph(metric: metric, snapshot: snapshot, history: history)
                     .frame(height: 158)
                     .padding(.horizontal, 16).padding(.bottom, 16)
             } else {
@@ -64,7 +67,7 @@ struct MonitorPage: View {
         .sheet(item: $inspecting) { ProcessInspector(item: $0) }
         .sheet(item: $stopping) { StopProcess(item: $0) }
         .onChange(of: metric) {
-            if metric == .cpu { order = [KeyPathComparator(\RunningProcess.cpu, order: .reverse)] }
+            if metric == .cpu { order = [KeyPathComparator(\RunningProcess.sortableCPU, order: .reverse)] }
             if metric == .memory { order = [KeyPathComparator(\RunningProcess.rss, order: .reverse)] }
         }
         .onDisappear { monitor.paused = false }
@@ -93,7 +96,10 @@ struct MonitorPage: View {
 
     private func processTable(_ processes: [RunningProcess]) -> some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rows = processes.filter { $0.matches(search) }.sorted(using: order)
+        var rows = processes.filter { $0.matches(search) }.sorted(using: order)
+        if order.first?.keyPath == \RunningProcess.sortableCPU, rows.first?.cpu == nil {
+            rows = rows.filter { $0.cpu != nil } + rows.filter { $0.cpu == nil }
+        }
         let current = rows.first { $0.id == selection }
         return VStack(spacing: 2) {
             Table(rows, selection: $selection, sortOrder: $order) {
@@ -103,7 +109,7 @@ struct MonitorPage: View {
                         Text(verbatim: row.name).lineLimit(1).truncationMode(.middle).help(row.name)
                     }
                 }.width(min: 162, ideal: 210)
-                TableColumn("CPU %", value: \.cpu) { Text(verbatim: String(format: "%.1f%%", $0.cpu)) }
+                TableColumn("CPU %", value: \.sortableCPU) { Text(verbatim: $0.cpu.map { String(format: "%.1f%%", $0) } ?? "—") }
                     .width(min: 68, ideal: 76)
                 TableColumn(lang("内存", "Memory"), value: \.rss) {
                     Text(verbatim: Metric.size($0.rss, binary: true))
@@ -169,6 +175,29 @@ private enum MonitorMetric: String, CaseIterable {
 }
 
 private struct MonitorGraph: View {
+    @Environment(DesktopModel.self) private var model
+
+    private var deviceMenu: some View {
+        let net = metric == .network
+        let devices = (net ? snapshot.interfaces : snapshot.disks) ?? [:]
+        let active = net ? snapshot.interface : (snapshot.disk ?? "")
+        let selected = net ? model.monitor.network : model.monitor.drive
+        return Menu {
+            ForEach([""] + devices.keys.sorted(), id: \.self) { key in
+                Button {
+                    if net { model.monitor.network = key } else { model.monitor.drive = key }
+                } label: {
+                    let title = key.isEmpty ? lang("自动选择", "Automatic") : key
+                    if selected == key { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+            }
+        } label: {
+            Text((selected.isEmpty ? lang("自动 · ", "Auto · ") : "") + (active.isEmpty ? "—" : active))
+        }
+        .menuStyle(.borderlessButton).fixedSize().disabled(devices.isEmpty)
+        .accessibilityIdentifier(net ? "monitor.interface" : "monitor.disk")
+    }
+
     @Environment(\.palette) private var colors
     @Environment(\.language) private var lang
     let metric: MonitorMetric
@@ -219,7 +248,8 @@ private struct MonitorGraph: View {
                 HStack {
                     Text(percentage ? "100%" : Metric.rate(ceiling))
                     Spacer()
-                    Text(lang("全机", "System") + " · " + history.windowLabel(lang))
+                    if percentage { Text(lang("全机", "System")) } else { deviceMenu }
+                    Text("· " + (history.isEmpty ? lang("等待采样", "Waiting") : history.windowLabel(lang)))
                 }
                 .font(.system(size: 12)).foregroundStyle(colors.secondary)
                 ZStack {
@@ -286,7 +316,7 @@ private struct ProcessInspector: View {
             .textSelection(.enabled)
             Rule()
             HStack {
-                Text(verbatim: String(format: "CPU %.1f%%", item.cpu))
+                Text(verbatim: item.cpu.map { String(format: "CPU %.1f%%", $0) } ?? "CPU —")
                 Spacer()
                 Text(Metric.size(item.rss, binary: true) + " RSS")
                 Spacer()

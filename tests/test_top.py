@@ -31,6 +31,13 @@ def process(pid, name, rss, cpu=0, user='me', started=(100, 1), command=''):
 
 
 class ProcessFiltering(unittest.TestCase):
+    def test_missing_cpu_remains_last_in_both_directions(self):
+        view = ProcessView()
+        rows = [process(5, 'new', 1, None), process(6, 'idle', 2, 0.0), process(7, 'active', 3, 40)]
+        self.assertEqual([p.pid for p in view.update(rows)], [7, 6, 5])
+        view.sorting('cpu')
+        self.assertEqual([p.pid for p in view.update(rows)], [6, 7, 5])
+
     def test_combines_case_insensitive_command_search_user_and_inclusive_memory_range(self):
         rows = [process(10, 'Helper', 512 * 1024**2, command='/Applications/Chrome Helper'),
                 process(11, 'Chrome', 1024**3),
@@ -553,6 +560,7 @@ class NativeMonitor(unittest.TestCase):
         self.assertEqual(first['errors'], [])
         self.assertEqual(second['errors'], [])
         self.assertIsNone(first['cpu'])
+        self.assertTrue(all(p.cpu is None for p in first['processes']))
         self.assertTrue(0 <= second['cpu'] <= 100)
         row = next(p for p in second['processes'] if p.pid == os.getpid())
         self.assertGreater(row.rss, 1024**2)

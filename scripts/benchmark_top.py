@@ -79,7 +79,7 @@ def main():
                     members = expanded
                 rows = [p for p in sample['processes'] if p.pid in members]
                 rss = sum(p.rss for p in rows) / 1024**2
-                cpu = sum(p.cpu for p in rows)
+                cpu = sum(p.cpu for p in rows if p.cpu is not None)
                 low, high, last = min(low, rss), max(high, rss), rss
                 first = rss if first is None else first
                 minute.append(rss)

@@ -115,3 +115,23 @@ private let sample = MonitorSnapshot(
     #expect(!forward[0] && forward[100])
     #expect(zip(forward, forward.dropFirst()).filter { $0 != $1 }.count == 1)
 }
+
+@Test @MainActor func manualDeviceSelectionKeepsTrendsSeparate() {
+    var first = sample
+    first.interfaces = ["en0": DeviceRates(read: 0, write: 0), "en7": DeviceRates(read: 30, write: 40)]
+    first.disk = "disk0"
+    first.disks = ["disk0": DeviceRates(read: 10, write: 20), "disk2": DeviceRates(read: 50, write: 60)]
+    let monitor = MonitorModel()
+    monitor.record(first, now: 1)
+    monitor.network = "en7"
+    #expect(monitor.current?.download == 30)
+    #expect(monitor.deviceHistory(network: true).isEmpty)
+    #expect(monitor.deviceHistory(network: false).count == 1)
+    monitor.drive = "disk2"
+    monitor.record(first, now: 2)
+    #expect(monitor.current?.diskWrite == 60)
+    #expect(monitor.deviceHistory(network: false).count == 1)
+    monitor.record(sample, now: 3)
+    #expect(monitor.network.isEmpty && monitor.drive.isEmpty)
+    #expect(monitor.deviceHistory(network: true).count == 1)
+}

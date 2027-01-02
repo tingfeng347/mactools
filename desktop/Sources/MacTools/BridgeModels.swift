@@ -1,21 +1,42 @@
 import Foundation
 
 // One newline-delimited response per request. Sizes are bytes; rates are bytes/s.
+struct DeviceRates: Decodable, Sendable {
+    let read, write: Double?
+}
+
 struct MonitorSnapshot: Decodable, Sendable {
     let model, brand: String
     let cpu, gpu: Double? // 0...100; unavailable during warm-up or without a driver
     let memoryUsed, memoryTotal, diskUsed, diskTotal, diskFree: Int64?
-    let download, upload, diskRead, diskWrite: Double?
-    let interface: String
+    var download, upload, diskRead, diskWrite: Double?
+    var interface: String
     let processes: [RunningProcess]
     let errors: [String]
+    var disk: String?
+    var interfaces, disks: [String: DeviceRates]?
+
+    func selecting(network: String, drive: String) -> Self {
+        var result = self
+        if !network.isEmpty, let io = interfaces?[network] {
+            result.interface = network
+            result.download = io.read
+            result.upload = io.write
+        }
+        if !drive.isEmpty, let io = disks?[drive] {
+            result.disk = drive
+            result.diskRead = io.read
+            result.diskWrite = io.write
+        }
+        return result
+    }
 }
 
 struct RunningProcess: Decodable, Identifiable, Sendable, Hashable {
     let pid, ppid: Int
     let started: [Int] // seconds and microseconds
     let name, user: String
-    let cpu: Double
+    let cpu: Double?
     let rss: Int64
     let threads: Int
     var id: String { "\(pid)-\(started)" }

@@ -38,10 +38,13 @@ enum Metric {
 // History intentionally retains only chart samples, never the process table.
 struct HistoryPoint {
     let time: TimeInterval
+    let interface, disk: String
     let cpu, memory, gpu, download, upload, diskRead, diskWrite: Double?
 
     init(_ snapshot: MonitorSnapshot, now: TimeInterval) {
         time = now
+        interface = snapshot.interface
+        disk = snapshot.disk ?? ""
         cpu = snapshot.cpu
         memory = snapshot.memoryPercent
         gpu = snapshot.gpu
@@ -59,7 +62,16 @@ extension MonitorSnapshot {
 
 @MainActor @Observable
 final class MonitorModel {
-    private(set) var current: MonitorSnapshot?
+    private var raw: MonitorSnapshot?
+    var network = ""
+    var drive = ""
+    var current: MonitorSnapshot? { raw?.selecting(network: network, drive: drive) }
+
+    func deviceHistory(network isNetwork: Bool) -> [HistoryPoint] {
+        let selected = isNetwork ? current?.interface : current?.disk
+        let boundary = history.lastIndex { (isNetwork ? $0.interface : $0.disk) != selected }
+        return Array(history.dropFirst((boundary ?? -1) + 1))
+    }
     private(set) var history: [HistoryPoint] = []
     private(set) var error: String?
     var paused = false
@@ -86,7 +98,7 @@ final class MonitorModel {
         stream = nil
         if !subscription.live && model.page == .monitor { return } // preserve the paused frame
         // Do not interpolate across a pause, page change or disconnected sampler.
-        current = nil
+        raw = nil
         history.removeAll(keepingCapacity: true)
         error = nil
         guard subscription.live else { return }
@@ -111,12 +123,14 @@ final class MonitorModel {
     }
 
     func record(_ value: MonitorSnapshot, now: TimeInterval) {
-        current = value
+        raw = value
+        if value.interfaces?[network] == nil && !network.isEmpty { network = "" }
+        if value.disks?[drive] == nil && !drive.isEmpty { drive = "" }
         // A 60-second timer can fire milliseconds late. Keep its previous
         // endpoint so the longest interval can still draw a real segment.
         history.removeAll { now - $0.time > 60.25 }
         if history.count >= 121 { history.removeFirst() }
-        history.append(HistoryPoint(value, now: now))
+        history.append(HistoryPoint(value.selecting(network: network, drive: drive), now: now))
     }
 }
 

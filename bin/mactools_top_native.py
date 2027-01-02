@@ -11,6 +11,7 @@ import socket
 import sys
 import time
 from dataclasses import dataclass
+from typing import Optional
 
 
 U32, U64, I32, PTR = C.c_uint32, C.c_uint64, C.c_int32, C.c_void_p
@@ -98,7 +99,7 @@ class Process:
     user: str
     name: str
     rss: int
-    cpu: float
+    cpu: Optional[float]
     threads: int
     status: int
     command: str = ''
@@ -302,7 +303,8 @@ class MacCollector:
             identity = (pid, (bsd.start_sec, bsd.start_usec))
             ticks = (task.user + task.system) * self.tick_ns
             old = self.previous_processes.get(identity)
-            cpu = max(0, ticks - old) / (elapsed * 1e9) * 100 if old is not None and elapsed else 0.0
+            cpu = ((ticks - old) / (elapsed * 1e9) * 100
+                   if old is not None and ticks >= old and elapsed and elapsed > 0 else None)
             current[identity] = ticks
             if bsd.uid not in self.users:
                 try:

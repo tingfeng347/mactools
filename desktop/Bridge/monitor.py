@@ -33,10 +33,18 @@ def snapshot(model, sample):
                   next((v for v in volumes if v['mount'] == '/'), {}))
     net = sample['network']
     interfaces = [key for key in net if key.startswith('en')] or list(net)
-    interface = max(interfaces, key=lambda k: net[k]['received'] + net[k]['sent'], default='')
+    def active(devices, choices):
+        return max(choices, key=lambda key: ((devices[key]['read'] or 0) + (devices[key]['write'] or 0),
+                                             devices[key]['received'] + devices[key]['sent']), default='')
+
+    def rates(devices):
+        return {k: dict(read=v['read'], write=v['write']) for k, v in devices.items()}
+
+    interface = active(net, interfaces)
     network = net.get(interface, {})
     disks = sample['disks']
-    io = disks.get('disk0', next(iter(disks.values()), {}))
+    disk = active(disks, disks)
+    io = disks.get(disk, {})
     rows = [dict(pid=p.pid, ppid=p.ppid, started=p.started, name=p.name, user=p.user,
                  rss=p.rss, cpu=p.cpu, threads=p.threads) for p in sample['processes']]
     return dict(model=model, brand=sample['brand'], cpu=sample['cpu'],
@@ -44,6 +52,7 @@ def snapshot(model, sample):
                 memoryUsed=memory.get('used'), memoryTotal=memory.get('total'),
                 diskUsed=volume.get('used'), diskTotal=volume.get('total'), diskFree=volume.get('free'),
                 download=network.get('read'), upload=network.get('write'), interface=interface,
+                interfaces=rates(net), disks=rates(disks), disk=disk,
                 diskRead=io.get('read'), diskWrite=io.get('write'), processes=rows, errors=sample['errors'])
 
 

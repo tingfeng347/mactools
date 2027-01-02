@@ -411,6 +411,19 @@ echo '{"formulae":[{"name":"item","installed_versions":["1.0"],"current_version"
 
 
 class ProcessTests(unittest.TestCase):
+    def test_active_device_and_individual_rates_do_not_sum_vpn_traffic(self):
+        def rates(total, read, write):
+            return dict(received=total, sent=0, read=read, write=write)
+        idle = rates(10**9, 0, 0)
+        source = dict(memory=None, volumes=[], brand='test', errors=[], gpu={}, cpu=0, processes=[],
+                      network=dict(en0=idle, en7=rates(3000, 3000, 0), utun0=rates(4000, 4000, 0)),
+                      disks=dict(disk0=idle, disk3=rates(1500, 0, 1500)))
+        data = monitor.snapshot('Mac', source)
+        self.assertEqual((data['interface'], data['download'], data['disk'], data['diskWrite']),
+                         ('en7', 3000, 'disk3', 1500))
+        self.assertEqual(data['interfaces']['utun0']['read'], 4000)
+        self.assertEqual(data['disks']['disk0']['write'], 0)
+
     def test_zero_is_a_real_sample_and_missing_is_not_zero(self):
         source = dict(memory=None, network={}, volumes=[], disks={}, brand='test', errors=[],
                       gpu={'utilization': 0}, cpu=0, processes=[])

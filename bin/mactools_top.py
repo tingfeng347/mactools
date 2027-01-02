@@ -68,7 +68,8 @@ class ProcessView:
             rows = sorted((p for p in rows if p.identity in positions),
                           key=lambda p: positions[p.identity])
         else:
-            key = {'cpu': lambda p: p.cpu, 'memory': lambda p: p.rss,
+            key = {'cpu': lambda p: p.cpu if p.cpu is not None else (-1 if self.descending else math.inf),
+                   'memory': lambda p: p.rss,
                    'pid': lambda p: p.pid, 'name': lambda p: p.name.casefold()}[self.sort]
             rows.sort(key=lambda p: (key(p), p.pid), reverse=self.descending)
             self.order = [p.identity for p in rows]

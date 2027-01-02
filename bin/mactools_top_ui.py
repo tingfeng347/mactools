@@ -437,18 +437,19 @@ class Monitor:
         if not view.rows:
             s.put(y + 4, x + 2, text('没有匹配进程；Esc 清除过滤', 'No matches; Esc clears filters'), 'warning', limit=content)
         for offset, process in enumerate(view.rows[self.offset:self.offset + visible]):
-            row = f'{process.pid:>7}  {fit(process.name, name_width, True)} {process.cpu:>6.1f} {size_text(process.rss):>10}'
+            cpu = '--' if process.cpu is None else f'{process.cpu:.1f}'
+            row = f'{process.pid:>7}  {fit(process.name, name_width, True)} {cpu:>6} {size_text(process.rss):>10}'
             if extended:
                 row += f'  {process.threads:>7}  {fit(process.user, 12)}'
             selected = process.identity == view.selected
             s.put(y + 3 + offset, x + 2, fit(row, content, True), 'selected' if selected else 'text', selected, content)
-            if show_cpu_bar:
+            if show_cpu_bar and process.cpu is not None:
                 amount = min(14, round(process.cpu * 14 / 100))
                 s.put(y + 3 + offset, x + 2 + content - 15, '━' * amount,
                       'selected' if selected else 'cpu')
             if not selected:
                 s.put(y + 3 + offset, x + 2, f'{process.pid:>7}', 'muted')
-                if process.cpu >= 20:
+                if process.cpu is not None and process.cpu >= 20:
                     s.put(y + 3 + offset, cpu_x, f'{process.cpu:>6.1f}', 'cpu', limit=6)
                 if process.rss >= 512 * 1024**2:
                     s.put(y + 3 + offset, cpu_x + 7, f'{size_text(process.rss):>10}', 'memory', limit=10)
@@ -619,7 +620,8 @@ class Monitor:
             p = self.selected_modal
             y, x, h, w = self.modal_rows(text('进程详情', 'Process details'), 15)
             s.put(y + 2, x + 3, f'{p.name} · PID {p.pid} · PPID {p.ppid}', 'accent', True, w - 6)
-            s.put(y + 3, x + 3, f'{p.user} · CPU {p.cpu:.1f}% · RSS {size_text(p.rss)} · Threads {p.threads}', limit=w - 6)
+            cpu = '--' if p.cpu is None else f'{p.cpu:.1f}%'
+            s.put(y + 3, x + 3, f'{p.user} · CPU {cpu} · RSS {size_text(p.rss)} · Threads {p.threads}', limit=w - 6)
             s.put(y + 4, x + 3, text('启动 ', 'Started ') + time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(p.started[0])), 'muted')
             command = self.detail_command(p)
             layout = (p.identity, w, command)
