@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 
 from mactools_runtime import signal_group as _signal_engine_group, stop_group, text
 
-BUNDLE_SHA256 = '48ccb408230cd9dbcbfccef2a9e2d1c1534b58878bdd4b86664ef3f67a14da20'
+BUNDLE_SHA256 = '068f84c55718635c3bb0ac7a9b40a5dee42ae6a127b4af2fc77c0e77b333676f'
 
 
 def mole_info():
@@ -136,17 +136,19 @@ def run_engine(argv, env, timeout, interactive=False):
             # SIGTTIN. Resume it only after its group owns the terminal.
             _signal_engine_group(process, signal.SIGCONT)
         return process.wait(timeout=timeout)
-    except BaseException:
-        stop_group(process)
-        raise
     finally:
         try:
-            if terminal_fd is not None:
-                try:
-                    if foreground_group is not None and os.tcgetpgrp(terminal_fd) == process.pid:
-                        os.tcsetpgrp(terminal_fd, foreground_group)
-                finally:
-                    os.close(terminal_fd)
+            # A shell can return before its background scanners finish. The
+            # process owns this group even if its leader has already exited.
+            try:
+                stop_group(process)
+            finally:
+                if terminal_fd is not None:
+                    try:
+                        if foreground_group is not None and os.tcgetpgrp(terminal_fd) == process.pid:
+                            os.tcsetpgrp(terminal_fd, foreground_group)
+                    finally:
+                        os.close(terminal_fd)
         finally:
             if previous_ttou is not None:
                 signal.signal(signal.SIGTTOU, previous_ttou)

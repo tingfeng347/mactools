@@ -174,7 +174,7 @@ def command(argv):
     print("> " + shlex.join([str(x) for x in argv]), flush=True)
 
 
-def confirm(message, yes=False):
+def confirm(message, yes=False, *, allow_pipe=True):
     if yes:
         return True
     try:
@@ -187,6 +187,9 @@ def confirm(message, yes=False):
                     tty.write((message + " [y/N] ").encode("utf-8"))
                     answer = tty.readline().decode("utf-8").strip()
             except OSError:
+                if not allow_pipe:
+                    raise ValueError(text('需要交互终端。自动执行请明确指定 --yes。',
+                                          'A terminal is required. Use --yes for unattended operation.'))
                 answer = input(message + " [y/N] ")
         return answer.lower() == "y"
     except (EOFError, KeyboardInterrupt):

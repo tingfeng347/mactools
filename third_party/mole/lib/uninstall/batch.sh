@@ -2679,6 +2679,9 @@ _batch_execute_removals() {
                     used_brew_successfully=true
                 elif mole_rc_timeout_or_signal "$brew_uninstall_rc"; then
                     return "$brew_uninstall_rc"
+                elif declare -F ma_apps_owner >/dev/null; then
+                    reason="Homebrew uninstall incomplete (exit $brew_uninstall_rc)"
+                    suggestion="Check the installed package and application before retrying"
                 else
                     # Only fall back to manual app removal when Homebrew no longer
                     # tracks the cask. Otherwise we would recreate the mismatch

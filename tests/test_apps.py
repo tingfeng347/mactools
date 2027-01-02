@@ -23,6 +23,26 @@ import mactools_apps as apps
 
 
 class CaskPathOwnership(unittest.TestCase):
+    def test_renamed_app_and_extra_suite_member(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'Editor Beta.app'
+            path.mkdir()
+            app = apps._app(str(path))
+            item = {'token': 'suite', 'artifacts': [{'app': ['Editor.app'], 'target': str(path)}]}
+            for extra in (False, True):
+                inventory = json.dumps({'casks': [item]})
+                listing = str(path) + ' (12 files)\n'
+                if extra:
+                    listing += str(path.parent / 'Viewer.app') + '\n'
+                with patch.object(apps, '_brew_candidates', return_value=['/fake/brew']), \
+                     patch.object(apps, '_brew_capture', side_effect=[inventory, listing]):
+                    if extra:
+                        with self.assertRaisesRegex(ValueError, 'Viewer.app'):
+                            apps._cask_owners([app], 5)
+                    else:
+                        self.assertEqual(apps._cask_owners([app], 5), {str(path): ('/fake/brew', 'suite')})
+                item['artifacts'].append({'app': ['Viewer.app']})
+
     def test_plain_caskroom_paths_resolve_to_the_installed_app(self):
         with tempfile.TemporaryDirectory(prefix='ma-cask-owner-') as folder:
             root = Path(folder)
@@ -848,6 +868,22 @@ _uninstall_print_preview_paths "$2" "  "
             plan.apply(30)
         self.assertNotIn('NO REAL ADMIN', self.output)
         self.assertFalse(path.exists())
+
+    def test_failed_owner_command_never_falls_back_or_reports_success(self):
+        for moved in (True, False):
+            path = self.app('Editor' + str(moved))
+            brew = self.home / 'fake-brew'
+            brew.write_text('#!/bin/bash\nif [[ "$1" == uninstall ]]; then\n' +
+                            ('mv "$HOME/Applications/EditorTrue.app" "$HOME/moved"\n' if moved else '') +
+                            'exit 1\nfi\n')
+            brew.chmod(0o700)
+            self.owner_mock.return_value = {str(path): (str(brew), 'owner/tap/editor')}
+            plan = self.plan(path)
+            plan.preview()
+            with self.assertRaises(ValueError):
+                plan.apply(30)
+            self.assertEqual(path.exists(), not moved)
+            self.assertIn('Homebrew uninstall failed', self.output)
 
     def test_cask_apply_invokes_exact_prefix_and_full_token(self):
         path = self.app()

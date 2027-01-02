@@ -138,7 +138,10 @@ brew_uninstall_cask() {
     # pin only the package-manager sink to its verified executable and tap.
     HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_AUTO_UPDATE=1 NONINTERACTIVE=1 \
         run_with_timeout 900 "$_MA_OWNER_BREW" uninstall --cask "$_MA_OWNER_TOKEN" || rc=$?
-    [[ $rc -lt 128 && $rc -ne 124 ]] || return "$rc"
+    if [[ $rc -ne 0 ]]; then
+        printf 'Homebrew uninstall failed (exit %s): %s\n' "$rc" "$selected_token" >&2
+        return "$rc"
+    fi
     local installed_rc=0
     is_brew_cask_installed "$selected_token" || installed_rc=$?
     [[ $installed_rc -eq 1 && ! -e "$selected_path" && ! -L "$selected_path" ]] || return 2

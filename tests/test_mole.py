@@ -44,6 +44,16 @@ class Bundle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'incomplete or changed'):
                 mole.unpack_bundle(Path(tmp))
 
+    def test_early_engine_exit_reaps_background_workers_and_keeps_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for code in (0, 7):
+                marker = Path(tmp) / str(code)
+                script = '(sleep 0.2; touch "$1") >/dev/null 2>&1 & exit "$2"'
+                self.assertEqual(mole.run_engine(['/bin/bash', '-c', script, '_', str(marker), str(code)],
+                                                 os.environ.copy(), 3), code)
+            time.sleep(0.45)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_timeout_stops_child_process_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / 'late'

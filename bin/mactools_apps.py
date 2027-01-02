@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mactools_mole import run_engine, unpack_bundle
+from mactools_packages import cask_app_targets
 from mactools_runtime import text
 
 APP_ID = re.compile(r'app-[0-9a-f]{64}\Z')
@@ -188,17 +189,10 @@ def _cask_owners(selected, timeout):
             token = record.get('full_token') or record.get('token')
             if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9@+_.-]*(?:/[A-Za-z0-9][A-Za-z0-9@+_.-]*){0,2}', token):
                 raise ValueError('Invalid installed cask identity.')
-            artifact_names = set()
-            artifacts = record.get('artifacts', [])
-            if not isinstance(artifacts, list):
+            if not isinstance(record.get('artifacts', []), list):
                 raise ValueError('Invalid Homebrew cask artifacts.')
-            for artifact in artifacts:
-                if not isinstance(artifact, dict) or not isinstance(artifact.get('app'), list):
-                    continue
-                for item in artifact['app']:
-                    value = item.get('target') if isinstance(item, dict) else item
-                    if isinstance(value, str):
-                        artifact_names.add(Path(value).name.casefold())
+            targets = list(cask_app_targets(record))
+            artifact_names = {Path(name).name.casefold() for name in targets}
             if not artifact_names.intersection(by_name):
                 continue
             # `list <cask>` renders installed artifact targets, including the
@@ -208,15 +202,21 @@ def _cask_owners(selected, timeout):
                                _brew_capture(brew, ['list', '--cask', token], timeout)).splitlines()
             # Non-TTY Homebrew lists raw Caskroom paths. App artifacts there
             # are symlinks to the installed bundle; resolve them before matching.
-            installed_paths = {os.path.realpath(os.path.expanduser(line))
-                               for line in installed
-                               if line.startswith(('/', '~/')) and line.endswith('.app')}
+            installed_paths = set()
+            for line in installed:
+                path = re.sub(r'(?i)([.]app) \(.*\)$', r'\1', line)
+                if path.startswith(('/', '~/')) and path.lower().endswith('.app'):
+                    installed_paths.add(os.path.realpath(os.path.expanduser(path)))
             for app in selected:
-                displays = (app.path, '~/' + os.path.relpath(app.path, str(Path.home())))
-                if (os.path.realpath(app.path) not in installed_paths
-                        and not any(line.startswith(display + ' (') and line.endswith(')')
-                                    for line in installed for display in displays)):
+                if os.path.realpath(app.path) not in installed_paths:
                     continue
+                # A cask can own multiple apps. Per-app removal cannot express
+                # consent to remove all members, even with --keep-leftovers.
+                if len(installed_paths) != 1 or len(targets) != 1:
+                    members = sorted(installed_paths) if len(installed_paths) >= len(targets) else targets
+                    raise ValueError(text('此套件包含多个应用，无法单独卸载。请在软件管理中核对整个套件：',
+                                          'Cannot remove an individual app from this suite. Review the whole cask in Software: ')
+                                     + token + '\n' + '\n'.join(_safe_text(p) for p in members))
                 identity = (brew, token)
                 if app.path in owners and owners[app.path] != identity:
                     raise ValueError(text('应用被多个 Homebrew 来源声明，请先解决来源冲突：',

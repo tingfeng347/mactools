@@ -3948,21 +3948,36 @@ clean_claude_desktop_bundled_versions() {
 # Chrome helper processes keep the main browser as their parent, so this
 # matches roots only and the tree follows them down.
 _automation_browser_process_records() {
-    local wanted_pid="${1:-}"
+    local wanted_pid="${1:-}" tmpdir pid started profile identity uid executable
+    tmpdir=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || return 1
+    [[ "$tmpdir" == /* && -d "$tmpdir" ]] || return 1
     awk -v wanted_pid="$wanted_pid" '
-        NF < 9 { next }
-        $1 !~ /^[0-9]+$/ { next }
+        NF < 9 || $1 !~ /^[0-9]+$/ || $2 != 1 { next }
         wanted_pid != "" && $1 != wanted_pid { next }
-        $2 != 1 { next }
-        # ps prints mm:ss below an hour and hh:mm:ss or dd-hh:mm:ss above it.
-        $3 !~ /-/ && $3 !~ /^[0-9]+:[0-9][0-9]:[0-9][0-9]$/ { next }
+        $3 !~ /^([0-9]+-)?[0-9]+:[0-9][0-9]:[0-9][0-9]$/ { next }
         {
-            command = $9
-            for (i = 10; i <= NF; i++) command = command " " $i
-        }
-        command ~ /(^|[[:space:]])--user-data-dir=[^[:space:]]*\/playwright_chromiumdev_profile-[^[:space:]]+/ {
-            print $1 "|" $4 " " $5 " " $6 " " $7 " " $8
-        }'
+            n = split($3, parts, /[-:]/)
+            if (parts[n-2] + (n == 4 ? 24 * parts[1] : 0) < 1) next
+            for (i = 9; i <= NF; i++) {
+                if ($i ~ /^--user-data-dir=\/[^|]*\/playwright_chromiumdev_profile-[A-Za-z0-9_-]+$/) {
+                    print $1 "|" $4 " " $5 " " $6 " " $7 " " $8 "|" substr($i, 17)
+                    break
+                }
+            }
+        }' | while IFS='|' read -r pid started profile; do
+        [[ "${profile%/*}" == "${tmpdir%/}" || "${profile%/*}" == "/private${tmpdir%/}" ]] || continue
+        [[ -d "$profile" && -O "$profile" && ! -L "$profile" ]] || continue
+        # comm comes from the OS, independently of --user-data-dir in argv.
+        identity=$(LC_ALL=C run_with_timeout "$MOLE_TIMEOUT_QUICK_DETECT_SEC" \
+            ps -p "$pid" -o uid=,comm= -ww 2>/dev/null) || continue
+        read -r uid executable <<< "$identity" || continue
+        [[ "$uid" == "$EUID" && "$executable" == /* && "$executable" != *'|'* ]] || continue
+        case "${executable##*/}" in
+            Chromium|"Google Chrome"|"Google Chrome for Testing"|"Microsoft Edge"|chrome-headless-shell|headless_shell|chrome) ;;
+            *) continue ;;
+        esac
+        printf '%s|%s|%s|%s\n' "$pid" "$started" "$executable" "$profile"
+    done
 }
 
 _automation_browser_process_matches_record() {

@@ -102,26 +102,26 @@ def app_path_key(value):
         return ''
 
 
-def cask_app_paths(item):
-    """Return only app targets proven by the installed-cask inventory."""
-    targets = set()
+def cask_app_targets(item):
+    """One effective destination per app, including renamed artifacts."""
     artifacts = item.get('artifacts')
     if not isinstance(artifacts, list):
-        return targets
+        return
     for artifact in artifacts:
         if not isinstance(artifact, dict) or not isinstance(artifact.get('app'), list):
             continue
-        candidates = [artifact.get('target')]
-        for entry in artifact['app']:
-            if isinstance(entry, str):
-                candidates.append(entry)
-            elif isinstance(entry, dict):
-                candidates.append(entry.get('target'))
-        for value in candidates:
-            key = app_path_key(value)
-            if key:
-                targets.add(key)
-    return targets
+        entries = artifact['app']
+        target = artifact.get('target') or next((v.get('target') for v in entries
+                                                if isinstance(v, dict) and v.get('target')), None)
+        if isinstance(target, str) and target:
+            yield target
+        else:
+            yield from (v for v in entries if isinstance(v, str) and v)
+
+
+def cask_app_paths(item):
+    """Only absolute destinations prove ownership in the list."""
+    return {key for key in map(app_path_key, cask_app_targets(item)) if key}
 
 
 def cask_icon_path(item):
@@ -246,6 +246,7 @@ class Row:
     search_alias: str = field(default="", compare=False, repr=False)
     # A catalog cache hit can help display a name, never authorize installing it.
     cached_name: bool = field(default=False, compare=False, repr=False)
+    app_targets: tuple = field(default=(), compare=False, repr=False)
 
     def line(self):
         return "\t".join((self.source, self.name, clean(self.current), clean(self.target)))
@@ -526,8 +527,12 @@ def json_inventory(queries, action, sources, app_owners=None, *, icons=False):
             token = item.get("token")
             if token:
                 token = package_name(token)
+                full = package_name(item.get("full_token") or token)
+                if token in cask_details and cask_details[token].get("full_token") != item.get("full_token"):
+                    raise ValueError(text("同名应用来自多个 Homebrew 源，无法确认更新对象：",
+                                          "Ambiguous installed cask source: ") + token)
                 cask_details[token] = item
-                cask_details[package_name(item.get("full_token") or token)] = item
+                cask_details[full] = item
     result = []
     for source, key in (("formula", "formulae"), ("cask", "casks")):
         if source not in sources:
@@ -555,7 +560,8 @@ def json_inventory(queries, action, sources, app_owners=None, *, icons=False):
                 for path in cask_app_paths(item):
                     app_owners.setdefault(path, set()).add(identity)
             icon = cask_icon_path(details) if icons and source == 'cask' else ''
-            result.append(Row(source, name, current, target, app_path=icon))
+            targets = tuple(sorted(set(cask_app_targets(details)))) if source == 'cask' else ()
+            result.append(Row(source, name, current, target, app_path=icon, app_targets=targets))
     return result
 
 
@@ -1364,8 +1370,7 @@ def review_leftovers(app_plan, opts):
     if not app_plan.leftovers:
         return False
     if not (os.isatty(0) and os.isatty(1)):
-        return opts.clean_leftovers or confirm(text('是否同时清理预览中的残留？',
-                                                   'Also clean the previewed leftovers?'), False)
+        return opts.clean_leftovers
     selected = select_leftovers(app_plan.leftovers.values())
     if selected is None:
         return None
@@ -1386,14 +1391,16 @@ def execute_selection(brew, queries, opts, selected):
         if native:
             from mactools_apps import AppUninstallPlan, resolve_apps
             apps = resolve_apps([row.name for row in native], opts.timeout)
-            # Preserve the scope of existing unattended cleanup scripts.
+            menu = not opts.yes and os.isatty(0) and os.isatty(1)
+            if opts.app_data and not menu and not opts.dry_run and not (opts.yes and opts.clean_leftovers):
+                raise ValueError(text('无人值守清理个人数据需要 --with-data --yes --clean-leftovers。',
+                                      'Unattended personal data removal requires --with-data --yes --clean-leftovers.'))
             with_data = True if opts.app_data else None
-            if opts.keep_data or opts.keep_leftovers or (opts.yes and not opts.app_data):
+            if opts.keep_data or opts.keep_leftovers or (not menu and not opts.app_data):
                 with_data = False
             app_plan = AppUninstallPlan(apps, opts.timeout, with_data=with_data,
                                        scan_timeout=opts.scan_timeout)
-            app_plan.preview(prepare_menu=not (opts.yes or opts.dry_run or opts.keep_leftovers)
-                             and os.isatty(0) and os.isatty(1))
+            app_plan.preview(prepare_menu=menu and not (opts.dry_run or opts.keep_leftovers))
         # Mole's app uninstaller removes the cask registration itself. If both
         # views of one app were selected, run that uninstall just once.
         handled = {cask_identity(owner, token) for owner, token in app_plan.cask_identities} if app_plan else set()
@@ -1421,6 +1428,9 @@ def execute_selection(brew, queries, opts, selected):
         print(text('执行计划：', 'Plan:'))
         for row in shown:
             print('\t'.join((row.source, row.display_name or row.name, row.current, row.target)))
+            if opts.action == 'remove' and len(row.app_targets) > 1:
+                print(text('  整个套件将被卸载：', '  Entire suite will be removed: ') +
+                      ', '.join(clean(path) for path in row.app_targets))
         if app_plan:
             if clean_leftovers is None:
                 print(text('残留：执行前选择清理或保留', 'Leftovers: choose clean or keep before execution'))
@@ -1441,7 +1451,7 @@ def execute_selection(brew, queries, opts, selected):
                            'Uninstall selected apps while keeping previewed leftovers, and execute this plan?'))
         else:
             prompt = text('执行上述计划？', 'Execute this plan?')
-        if opts.dry_run or not confirm(prompt, opts.yes):
+        if opts.dry_run or not confirm(prompt, opts.yes, allow_pipe=app_plan is None):
             return 0
         mutated = True
         if app_plan:

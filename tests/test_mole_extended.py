@@ -96,12 +96,19 @@ class ExtendedEngine(unittest.TestCase):
         self.assertFalse((self.home / 'sudo-called').exists())
 
     def test_browser_signals_are_limited_to_reviewed_process_identities(self):
-        self.fake('ps', '''if [[ -f "$HOME/resumed" ]]; then
+        self.fake('ps', '''if [[ "$*" == *uid=,comm=* ]]; then
+            case "$2" in
+                950006) echo "$EUID /usr/bin/python3" ;;
+                950007) echo "$((EUID+1)) /Example/Chromium" ;;
+                *) echo "$EUID /Example/Chromium" ;;
+            esac
+        elif [[ -f "$HOME/resumed" ]]; then
             sed 's/^950004 1 /950004 21 /' "$HOME/processes"
         else
             cat "$HOME/processes"
         fi''')
-        self.fake('getconf', '[[ "$1" == DARWIN_USER_TEMP_DIR ]] && exit 1; /usr/bin/getconf "$@"')
+        self.fake('getconf', 'if [[ "$1" == DARWIN_USER_TEMP_DIR ]]; then echo "$HOME/"; else /usr/bin/getconf "$@"; fi')
+        (self.home / 'playwright_chromiumdev_profile-dummy').mkdir()
         bridge = self.engine / 'mactools-bridge.sh'
         script = bridge.read_text()
         # Stub the shell builtin inside this disposable engine. No real signals.
@@ -113,10 +120,14 @@ kill() {
 }
 start_section "$category"'''))
         def row(pid, start):
-            return f'{pid} 1 02:10:00 Sat Dec 19 {start} 2026 Chromium --user-data-dir=/tmp/playwright_chromiumdev_profile-dummy\n'
+            return f'{pid} 1 02:10:00 Sat Dec 19 {start} 2026 Chromium --user-data-dir={self.home}/playwright_chromiumdev_profile-dummy\n'
         same = row(950001, '08:00:00')
         resumed = row(950004, '09:00:00')
         unrelated = '950005 1 03:20:00 Sat Dec 19 07:00:00 2026 less playwright_chromiumdev_profile-notes\n'
+        unrelated += row(950006, '07:00:00').replace('Chromium', 'python3 runner.py')
+        unrelated += row(950007, '07:00:00')  # another uid
+        unrelated += row(950008, '07:00:00').replace('02:10:00', '00:20:00')
+        unrelated += row(950009, '07:00:00').replace(str(self.home), '/tmp/other')
         table = self.file('processes', (same + row(950002, '09:00:00') + resumed + unrelated).encode())
         with self.plan('ai-cache') as plan:
             plan.preview()

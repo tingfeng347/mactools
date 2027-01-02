@@ -456,7 +456,7 @@ class PlanTests(unittest.TestCase):
         self.plan.leftovers = {'/data': Leftover('Demo', '/data', True, True, 8)}
         self.plan.apply.return_value = 0
         for symbol, value in (('AppUninstallPlan', self.plan), ('resolve_apps', [self.app]),
-                              ('invalidate_selector_cache', None)):
+                              ('invalidate_selector_cache', None), ('patch_selector_cache', None)):
             obj = patch.object(plans, symbol, return_value=value)
             self.addCleanup(obj.stop)
             obj.start()
@@ -477,7 +477,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.channel.send.call_args_list[1].args[0]['size'], 18)
         self.plan.choose_leftovers.assert_called_once_with(['/data'])
         self.plan.apply.assert_called_once_with(clean_leftovers=True)
-        plans.invalidate_selector_cache.assert_called_once()
+        plans.patch_selector_cache.assert_called_once()
+        plans.invalidate_selector_cache.assert_not_called()
         self.plan.close.assert_called_once()
 
     def test_keep_all_and_close_on_cancel(self):

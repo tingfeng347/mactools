@@ -138,7 +138,8 @@ class PackageTests(unittest.TestCase):
         header = next(arg for arg in args if arg.startswith('--header='))
         self.assertNotIn('Ctrl+A', header)
 
-    def test_native_preview_confirmation_and_duplicate_cask(self):
+    @patch('os.isatty', return_value=True)
+    def test_native_preview_confirmation_and_duplicate_cask(self, _tty):
         app = packages.Row('app', 'app-' + 'b' * 64, '1', display_name='Firefox')
         for dry_run, accepted in ((True, True), (False, False), (False, True)):
             with self.subTest(dry_run=dry_run, accepted=accepted):
@@ -178,24 +179,25 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(self.mutations(), [])
 
     @patch('os.isatty', return_value=False)
-    def test_non_tty_native_uninstall_asks_about_leftovers(self, _isatty):
-        app = packages.Row('app', 'app-' + 'f' * 64, '1', display_name='Editor')
-        for answer, expected in ((False, False), (True, True)):
-            with self.subTest(answer=answer):
-                with patch('mactools_apps.resolve_apps', return_value=['resolved']), \
-                     patch('mactools_apps.AppUninstallPlan') as factory, \
-                     patch.object(packages, 'confirm', side_effect=[answer, True]) as confirm:
-                    factory.return_value.cask_identities = set()
-                    factory.return_value.leftovers = {"cache": Mock()}
-                    factory.return_value.apply.return_value = 0
-                    opts = packages.parser().parse_args(['remove'])
-                    queries = packages.Queries(str(self.brew), 15)
-                    with contextlib.redirect_stdout(io.StringIO()):
-                        status = packages.execute_selection(str(self.brew), queries, opts, [app])
-                    self.assertEqual(status, 0)
-                    self.assertEqual(confirm.call_count, 2)
-                    self.assertIn('leftover', confirm.call_args_list[0].args[0].lower())
-                    factory.return_value.apply.assert_called_once_with(600, clean_leftovers=expected)
+    def test_non_tty_pipe_is_not_personal_data_consent(self, _isatty):
+        row = packages.Row('app', 'app-' + 'f' * 64, '1', display_name='Editor')
+        for args in ([], ['--clean-leftovers'], ['--with-data','--clean-leftovers']):
+            opts = packages.parser().parse_args(['remove', *args])
+            with patch('mactools_apps.resolve_apps', return_value=['resolved']), \
+                 patch('mactools_apps.AppUninstallPlan') as factory, \
+                 patch('builtins.open', side_effect=OSError('no tty')), \
+                 patch.object(sys, 'stdin', io.StringIO('y\ny\n')), contextlib.redirect_stdout(io.StringIO()):
+                plan = factory.return_value
+                plan.cask_identities = set()
+                plan.leftovers = {'cache': Mock()}
+                if opts.app_data:
+                    with self.assertRaisesRegex(ValueError, '--yes'):
+                        packages.execute_selection('', packages.Queries('', 15), opts, [row])
+                else:
+                    with self.assertRaisesRegex(ValueError, '--yes'):
+                        packages.execute_selection('', packages.Queries('', 15), opts, [row])
+                    self.assertIs(factory.call_args.kwargs['with_data'], False)
+                plan.apply.assert_not_called()
 
     def test_native_uninstall_flags_choose_leftover_handling(self):
         app = packages.Row('app', 'app-' + 'g' * 64, '1', display_name='Editor')
@@ -1437,6 +1439,15 @@ for row in rows:
             with self.subTest(payload=payload), patch.object(queries, "capture", return_value=json.dumps(payload)):
                 with self.assertRaisesRegex(ValueError, "Invalid Homebrew JSON inventory"):
                     packages.json_inventory(queries, "remove", ["formula", "cask"])
+
+    def test_ambiguous_short_token_cannot_choose_the_last_tap(self):
+        queries = packages.Queries(str(self.brew), 1)
+        with patch.object(queries, 'capture', side_effect=[
+                json.dumps(dict(casks=[dict(name='app', installed_versions=['1'], current_version='2')])),
+                json.dumps(dict(casks=[dict(token='app', full_token=tap + '/app', installed='1')
+                                       for tap in ['first/tap', 'second/tap']]))]):
+            with self.assertRaises(ValueError):
+                packages.json_inventory(queries, 'update', ['cask'])
 
     def test_tapped_cask_update_keeps_installed_identity(self):
         with patch.dict(os.environ, {"CASK_FULL_TOKEN": "owner/apps/firefox", "FZF_SELECT": "owner/apps/firefox"}):

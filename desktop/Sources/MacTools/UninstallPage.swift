@@ -165,7 +165,10 @@ struct UninstallPage: View {
     }
 
     private func list(_ apps: [InstalledApp]) -> some View {
-        VStack(spacing: 8) {
+        let nameCounts = (applications ?? []).reduce(into: [String: Int]()) { counts, app in
+            counts[app.name.lowercased(), default: 0] += 1
+        }
+        return VStack(spacing: 8) {
             HStack {
                 Text(extended ? lang("全部应用", "All apps") : lang("本机应用", "Local apps")).font(.system(size: 18, weight: .semibold))
                 Text(String(apps.count)).foregroundStyle(colors.secondary)
@@ -190,7 +193,13 @@ struct UninstallPage: View {
                             Button { selected = app } label: {
                                 HStack(spacing: 10) {
                                     AppIcon(app: app).frame(width: 42, height: 42)
-                                    Text(app.name).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(app.name).font(.system(size: 15, weight: .semibold))
+                                        if nameCounts[app.name.lowercased(), default: 0] > 1 {
+                                            Text(verbatim: URL(fileURLWithPath: app.path).deletingLastPathComponent().path)
+                                                .font(.caption).foregroundStyle(colors.secondary)
+                                        }
+                                    }.lineLimit(1).truncationMode(.middle)
                                     Spacer(minLength: 0)
                                     Text(Metric.size(app.size)).font(.system(size: 13)).fixedSize()
                                         .foregroundStyle(colors.secondary)
@@ -435,6 +444,8 @@ private struct InlineUninstall: View {
                 } else {
                     Text(lang("卸载 \(selection.preview.app.name)？", "Uninstall \(selection.preview.app.name)?"))
                         .font(.headline).lineLimit(2).truncationMode(.middle)
+                    Text(verbatim: selection.preview.source + " · " + selection.preview.app.path)
+                        .font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     Text(selection.removalSummary(lang)).fixedSize(horizontal: false, vertical: true)
                         .font(.system(size: 14, weight: selection.chosen.contains(where: \.personal) ? .semibold : .regular))
                     Text(lang("请先保存工作，正在运行的应用可能会退出。",
@@ -478,6 +489,9 @@ private struct PreviewFailure: View {
                 Text(lang("暂时无法卸载这个应用", "Can’t uninstall this app right now")).font(.headline)
             } icon: {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(colors.orange)
+            }
+            if let reason = message.split(separator: "\n").first {
+                Text(verbatim: String(reason)).font(.callout).lineLimit(3).textSelection(.enabled)
             }
             Text(lang("尚未卸载任何文件。可重试，或刷新应用列表后重新选择。",
                       "Nothing was removed. Retry or refresh the list and select the app again."))

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from mactools_apps import AppUninstallPlan, installed_apps, resolve_apps
 from mactools_cleanup import cache_info, cache_size, development_plan
 from mactools_mole import MOLE_DEV_ACTIONS, MolePlan, mole_info
-from mactools_packages import invalidate_selector_cache
+from mactools_packages import Row, invalidate_selector_cache, patch_selector_cache
 from mactools_runtime import brew_path, text
 from mactools_system import (apply_cleanup, cleanup_actions, cleanup_choices,
                              cleanup_info, execute_cleanup)
@@ -93,9 +93,15 @@ def uninstall(channel, app_id, *, extended=False):
         channel.read('apply')
         try:
             status = plan.apply(clean_leftovers=bool(paths))
-        finally:
+        except BaseException:
             # A failed owner command may still have changed the inventory.
             invalidate_selector_cache()
+            raise
+        if status:
+            invalidate_selector_cache()
+        else:
+            patch_selector_cache(SimpleNamespace(brew=''), 'remove', [Row('app', app.id)],
+                                 plan.cask_identities)
         channel.result(status)
 
 
