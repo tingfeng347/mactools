@@ -96,7 +96,7 @@ If `brew uninstall mactools` reports that it is not installed but `ma` still run
 curl -fsSL https://raw.githubusercontent.com/tingfeng347/mactools/main/uninstall.sh | bash
 ```
 
-The uninstaller removes only mactools commands and modules. It preserves applications, dependencies, AI logins and sessions, language settings, mirror snippets, and mirror backups. `--purge-cache` additionally removes the current user's mactools cache.
+The uninstaller removes only mactools commands and modules. It preserves applications, dependencies, AI logins and sessions, language settings, mirror snippets, and mirror backups. `--purge-cache` removes only known cache files. Unknown files remain. Relative or symlinked cache directories and directories overlapping configuration or state are skipped.
 
 ## Interface demo
 
@@ -218,7 +218,9 @@ The menu shows per-path sizes and a live count and size estimate for all checked
 
 After removal, macr checks the original user leftover paths and reports removed, retained and unexpected results. A selected path still present, a missing unselected path or an inaccessible path produces a warning with the path and a nonzero exit code. This check never retries deletion or searches new locations. The interactive menu has been tested with fzf 0.75 and 0.76. Upgrade fzf if an older version reports an unsupported action.
 
-For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftovers` keeps personal data unless you add `--with-data`. Add `--dry-run` to preview the same options first. Cleanup covers the listed local paths and leaves Keychain credentials and cloud accounts alone.
+Use `macr --cask` to review and remove an entire multi-app suite. Removing one app from such a suite is blocked. If the Homebrew command fails, MacTools stops without deleting the app manually.
+
+Native app removal ignores piped confirmation answers. For unattended removal, `--yes` alone keeps all leftovers. `--yes --clean-leftovers` keeps personal data unless you add `--with-data`. Add `--dry-run` to preview the same options first. Cleanup covers the listed local paths and leaves Keychain credentials and cloud accounts alone.
 
 `maci`, `macu` and `macr` first show a list snapshot from the last 24 hours, then refresh it in the background without restarting the selector. After an install, remove, or update runs, only the affected rows are patched in place: removed packages are dropped from the snapshot and installed or upgraded packages get their real version, so the rest of the cache stays warm and the next run is still fast. A snapshot is discarded and rebuilt live only when it is expired, corrupt, or cannot be patched safely. First use still loads live data. Search and selection remain available during refresh; recent fzf versions retain selected packages. Pressing Enter early waits for the refresh to verify the selection. Removed packages and updates no longer needed are skipped; cached state never authorizes a package change. Single-type `--formula` / `--cask` selectors can reuse a combined snapshot, and live queries request only the required type. Switching details cancels the old preview query to avoid accumulating background work. Name catalogs are cached for one hour; `Ctrl+R` forces a catalog refresh. Cache defaults to `~/Library/Caches/mactools` and respects `XDG_CACHE_HOME`. `--list` always uses live state. `--list` and `--dry-run` neither write mactools cache nor change packages.
 
@@ -395,6 +397,8 @@ maca remove codex --path "$HOME/.local/bin/codex"
 maca remove --all --dry-run
 maca doctor --offline
 ```
+
+An explicit `--path` requires one tool and a nonempty path. It cannot be combined with `--all`.
 
 ![AI client selector](images/ai-color-en.png)
 
