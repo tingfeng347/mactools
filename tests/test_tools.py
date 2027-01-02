@@ -84,6 +84,35 @@ class Tools(unittest.TestCase):
         self.assertEqual(self.results('large', '--min-size', '1')['total'], 1)
         self.assertNotEqual(self.cli('files', 'duplicates', self.folder / 'link').returncode, 0)
 
+    def test_lost_reference_does_not_hide_other_duplicates(self):
+        import mactools_tools as tools
+        for name in 'abcd':
+            (self.folder / name).write_bytes(b'same')
+        original = tools._same
+        def changed(root, first, second):
+            if first.path == 'a':
+                (self.folder / 'a').write_bytes(b'changed')
+            return original(root, first, second)
+        with patch.object(tools, '_same', side_effect=changed):
+            data = tools.scan('duplicates', self.folder)
+        self.assertEqual((data['total'], data['skipped']), (1, 1))
+        self.assertEqual([Path(p).name for p in data['groups'][0]['paths']], list('bcd'))
+
+    def test_top_k_uses_stable_ties_and_stream_exports_every_path(self):
+        import mactools_tools as tools
+        for i in reversed(range(422)):
+            (self.folder / f'{i:04}').write_bytes(b'same')
+        data = tools.scan('large', self.folder, 1, 5)
+        self.assertEqual((data['total'], data['bytes']), (422, 1688))
+        self.assertEqual([Path(g['paths'][0]).name for g in data['groups']], [f'{i:04}' for i in range(5)])
+        for mode in ('large', 'duplicates'):
+            events = []
+            tools.scan(mode, self.folder, 1, emit=events.append)
+            self.assertEqual(events[0]['phase'], 'scan')
+            self.assertEqual(events[-1]['phase'], 'done')
+            self.assertEqual(events[-1]['total'], 422 if mode == 'large' else 1)
+            self.assertEqual(sum(len(g['paths']) for e in events for g in e.get('groups', [])), 422)
+
     def test_duplicate_read_error_is_partial_not_a_false_match(self):
         import mactools_tools as tools
         for name in ('ok', 'other', 'busy'):

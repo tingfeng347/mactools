@@ -33,3 +33,25 @@ import Testing
     #expect(!result.isValid(in: URL(fileURLWithPath: "/tmp/Doc"), mode: .duplicates))
     #expect(!result.isValid(in: URL(fileURLWithPath: "/tmp/Documents/other"), mode: .duplicates))
 }
+
+@Test @MainActor func fileStreamRetainsEveryChunkAndExportsAllResults() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for i in 0..<425 { try Data([1, 2]).write(to: folder.appendingPathComponent("\(i)")) }
+    let bridge = Bridge(language: "zh")
+    defer { bridge.cancel() }
+    var builder = FileReportBuilder()
+    let search = FileSearch(mode: .duplicates, folder: folder)
+    for try await packet in try await bridge.stream(["files-stream", "duplicates", folder.path, "1"], as: FileScanEvent.self) {
+        try builder.append(packet.groups ?? [])
+        if packet.phase == "done" {
+            let report = try builder.finish(packet, search: search)
+            #expect(report.total == 1 && report.groups[0].paths.count == 425)
+            let exported = try JSONDecoder().decode(FileSearchResult.self, from: JSONEncoder().encode(report))
+            #expect(exported.groups[0].paths.count == 425)
+            return
+        }
+    }
+    Issue.record("Incomplete file report")
+}

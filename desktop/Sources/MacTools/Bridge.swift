@@ -120,7 +120,7 @@ private final class BridgeChild: Sendable {
         switch args.first {
         case "monitor": readTimeout = .seconds(75)
         case "uninstall": readTimeout = .seconds(300)
-        case "files": readTimeout = .seconds(1800)
+        case "files", "files-stream": readTimeout = .seconds(1800)
         case "doctor": readTimeout = .seconds(150)
         case "estimate", "clean": readTimeout = .seconds(max(90, 35 * args.count))
         default: readTimeout = .seconds(60)
@@ -167,7 +167,9 @@ private final class BridgeChild: Sendable {
         process = task
         input = writer.fileHandleForWriting
         _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let (stream, sink) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingNewest(2))
+        // File chunks form a finite report. Only live samples may be discarded.
+        let (stream, sink) = AsyncThrowingStream<Data, Error>.makeStream(
+            bufferingPolicy: args.first == "monitor" ? .bufferingNewest(2) : .unbounded)
         lines = stream
         continuation = sink
         try task.run()

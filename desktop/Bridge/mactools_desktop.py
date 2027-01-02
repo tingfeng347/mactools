@@ -120,6 +120,9 @@ def dispatch(channel, argv):
     elif action in ('detail', 'terminate'):
         from monitor import process_action
         channel.send(process_action(action, args))
+    elif action == 'files-stream' and len(args) == 3:
+        from mactools_tools import scan
+        scan(args[0], args[1], int(args[2]), emit=channel.send)
     elif action == 'files' and len(args) == 3:
         from mactools_tools import scan
         channel.send(scan(args[0], args[1], int(args[2])))
@@ -163,7 +166,7 @@ def main():
     isolated_commands.set(True)
     with closing(Channel()) as channel:
         try:
-            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor', 'files'):
+            if len(sys.argv) > 1 and sys.argv[1] in ('uninstall', 'apps', 'estimate', 'clean', 'updates', 'packages', 'packages-list', 'package-info', 'doctor', 'files', 'files-stream'):
                 channel.watch_window()
             dispatch(channel, sys.argv[1:])
         except (EOFError, BrokenPipeError):

@@ -1,6 +1,8 @@
 """Local, read-only tools shared by the desktop and ma. No Homebrew dependency."""
 import argparse
 import hashlib
+import heapq
+import time
 import json
 import os
 import re
@@ -43,8 +45,25 @@ def _ignored(info):
     return bool(getattr(info, 'st_flags', 0) & (DATALESS | HIDDEN))
 
 
+class _ChangedFile(OSError):
+    def __init__(self, path):
+        super().__init__('File changed or unreadable')
+        self.path = path
+
+
 @contextmanager
 def _read(root, item):
+    try:
+        with _open_verified(root, item) as stream:
+            yield stream
+    except _ChangedFile:
+        raise  # Failure from the other file in a pair.
+    except OSError as error:
+        raise _ChangedFile(item.path) from error
+
+
+@contextmanager
+def _open_verified(root, item):
     """Re-open only the same local file, even if a parent directory was replaced."""
     fd = os.dup(root)
     try:
@@ -79,7 +98,10 @@ def _digest(root, item, sample):
 def _same(root, first, second):
     with _read(root, first) as a, _read(root, second) as b:
         while True:
-            chunk = a.read(BLOCK)
+            try:
+                chunk = a.read(BLOCK)
+            except OSError as error:
+                raise _ChangedFile(first.path) from error
             if chunk != b.read(BLOCK):
                 return False
             if not chunk:
@@ -97,8 +119,8 @@ def _duplicates(root, by_size, skipped):
             try:
                 if _same(root, *items):
                     yield items
-            except OSError:
-                skipped.add(items[-1].path)
+            except _ChangedFile as error:
+                skipped.add(error.path)
             continue
         for sample in (True, False) if items[0].size > 65536 else (False,):
             groups = defaultdict(list)
@@ -113,18 +135,39 @@ def _duplicates(root, by_size, skipped):
         for group in groups.values():
             if len(group) < 2:
                 continue
-            verified = [group[0]]
-            for item in group[1:]:
-                try:
-                    if _same(root, verified[0], item):
-                        verified.append(item)
-                except OSError:
-                    skipped.add(item.path)
+            # A mutable reference must not disqualify the rest of the group.
+            # Each failure retires one candidate, so even repeated changes end.
+            verified = []
+            for item in group:
+                while verified:
+                    try:
+                        if _same(root, verified[0], item):
+                            verified.append(item)
+                        break
+                    except _ChangedFile as error:
+                        skipped.add(error.path)
+                        if error.path == item.path:
+                            break
+                        verified.pop(0)
+                else:
+                    verified.append(item)
             if len(verified) > 1:
                 yield verified
 
 
-def scan(mode, folder, minimum=None, limit=100):
+class _LargeCandidate:
+    """The heap root is the smallest result, last alphabetically on a tie."""
+    __slots__ = ('file',)
+
+    def __init__(self, file):
+        self.file = file
+
+    def __lt__(self, other):
+        a, b = self.file, other.file
+        return a.size < b.size if a.size != b.size else a.path > b.path
+
+
+def scan(mode, folder, minimum=None, limit=100, *, emit=None):
     if mode not in ('large', 'duplicates') or not 1 <= limit <= 500:
         raise ValueError(text('请检查查找选项。', 'Check the search options.'))
     if minimum is None:
@@ -142,14 +185,25 @@ def scan(mode, folder, minimum=None, limit=100):
     except (OSError, RuntimeError) as exc:
         raise ValueError(text('无法打开这个文件夹，请重新选择。', 'Cannot open this folder. Choose another one.')) from exc
     try:
-        return _scan(root, path, mode, minimum, limit)
+        return _scan(root, path, mode, minimum, limit, emit)
     finally:
         os.close(root)
 
 
-def _scan(root, path, mode, minimum, limit):
+def _scan(root, path, mode, minimum, limit, emit):
     device = os.fstat(root).st_dev
     by_size = defaultdict(list)
+    largest = []
+    total = volume = 0
+    duplicates = mode == 'duplicates'
+    last_progress = 0.0
+
+    def progress(phase, force=False):
+        nonlocal last_progress
+        if emit and (force or time.monotonic() - last_progress >= 0.25):
+            last_progress = time.monotonic()
+            emit(dict(phase=phase, scanned=scanned, skipped=len(skipped)))
+
     links, skipped = set(), set()
     scanned = visited = 0
     limited = False
@@ -157,10 +211,12 @@ def _scan(root, path, mode, minimum, limit):
     # os.fwalk() still calls entry.is_dir() on links before deciding whether
     # to descend. Inspect the link itself so even metadata stays in scope.
     def visit(fd, relative, depth):
-        nonlocal scanned, visited, limited
+        nonlocal scanned, visited, limited, total, volume
         with os.scandir(fd) as entries:
             for entry in entries:
                 visited += 1
+                if emit and visited % 256 == 0:
+                    progress("scan")
                 if visited > MAX_ENTRIES:
                     limited = True
                     return
@@ -195,23 +251,63 @@ def _scan(root, path, mode, minimum, limit):
                             links.add(info.st_ino)
                         scanned += 1
                         if info.st_size >= minimum:
-                            by_size[info.st_size].append(_snapshot(local, info))
+                            item = _snapshot(local, info)
+                            if duplicates:
+                                by_size[info.st_size].append(item)
+                            else:
+                                total += 1
+                                volume += item.size
+                                if emit:
+                                    largest.append(item)  # desktop paginates and exports all matches
+                                elif len(largest) < limit:
+                                    heapq.heappush(largest, _LargeCandidate(item))
+                                elif item.size >= largest[0].file.size:
+                                    heapq.heappushpop(largest, _LargeCandidate(item))
                 except OSError:
                     skipped.add(local)
 
+    progress('scan', True)
     visit(root, '', 0)
-    duplicates = mode == 'duplicates'
-    groups = (_duplicates(root, by_size, skipped) if duplicates else
-              ([item] for items in by_size.values() for item in items))
+    if duplicates:
+        progress('compare', True)
+        def checked():
+            nonlocal total, volume
+            for group in _duplicates(root, by_size, skipped):
+                total += 1
+                volume += group[0].size * (len(group) - 1)
+                progress('compare')
+                yield group
 
-    def volume(group):
-        return group[0].size * (len(group) - 1 if duplicates else 1)
+        def rank(group):
+            return -group[0].size * (len(group) - 1), group[0].path
 
-    matches = sorted(groups, key=lambda group: (-volume(group), group[0].path))
-    rows = [dict(size=group[0].size, count=len(group),
-                 paths=[str(path / f.path) for f in group[:MAX_COPIES]]) for group in matches[:limit]]
-    return dict(scanned=scanned, skipped=len(skipped), limited=limited, total=len(matches),
-                bytes=sum(map(volume, matches)), groups=rows)
+        matches = sorted(checked(), key=rank) if emit else heapq.nsmallest(limit, checked(), key=rank)
+    else:
+        files = largest if emit else [entry.file for entry in largest]
+        files.sort(key=lambda item: (-item.size, item.path))
+        matches = ([item] for item in files)
+
+    summary = dict(scanned=scanned, skipped=len(skipped), limited=limited, total=total, bytes=volume)
+    rows = []
+    if emit:
+        # Split even a single enormous duplicate group into bounded packets.
+        count = 0
+        for group in matches:
+            for offset in range(0, len(group), 200):
+                paths = [str(path / item.path) for item in group[offset:offset + 200]]
+                rows.append(dict(size=group[0].size, count=len(group), paths=paths))
+                count += len(paths)
+                if count >= 200:
+                    emit(dict(phase='rows', groups=rows))
+                    rows, count = [], 0
+        if rows:
+            emit(dict(phase='rows', groups=rows))
+        emit(dict(phase='done', **summary))
+        return
+    for group in matches:
+        rows.append(dict(size=group[0].size, count=len(group),
+                         paths=[str(path / f.path) for f in group[:MAX_COPIES]]))
+    return dict(groups=rows, **summary)
 
 
 def _size(value):
